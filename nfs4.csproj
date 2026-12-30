@@ -1,26 +1,31 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
-        <Version>0.1.4</Version>
+        <Version>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/VERSION').Trim())</Version>
         <OutputType>Exe</OutputType>
         <OutputType Condition="'$(NoConsole)' == 'true'">WinExe</OutputType>
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>disable</Nullable>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <DefineConstants>$(DefineConstants);NFS4_DESKTOP_RENDERER</DefineConstants>
         <AssemblyName>nfs4</AssemblyName>
+        <AssemblyTitle>Need for Speed 4: High Stakes</AssemblyTitle>
+        <Product>Need for Speed 4: High Stakes</Product>
         <CETCompat>false</CETCompat>
         <NoWarn>$(NoWarn);CS0164;CS0162;CS0219</NoWarn>
         <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
         <ApplicationIcon>icon.ico</ApplicationIcon>
-        <DefaultItemExcludes>$(DefaultItemExcludes);external\**;build\**</DefaultItemExcludes>
+        <DefaultItemExcludes>$(DefaultItemExcludes);external\**;build\**;macos\**;tools\**</DefaultItemExcludes>
     </PropertyGroup>
 
     <ItemGroup>
         <EmbeddedResource Include="icon.ico" LogicalName="icon.ico"/>
+        <EmbeddedResource Include="shared/update/release.hpp" LogicalName="update-key"/>
     </ItemGroup>
 
     <ItemGroup>
-        <ProjectReference Include="external\RecompOne\RecompOne.Runtime\RecompOne.Runtime.csproj"/>
+        <ProjectReference Condition="'$(Nfs4Metal)' != 'true'" Include="external/RecompOne/RecompOne.Runtime/RecompOne.Runtime.csproj"/>
+        <ProjectReference Condition="'$(Nfs4Metal)' == 'true'" Include="build/macos/RecompOne.Runtime/RecompOne.Runtime.csproj"/>
     </ItemGroup>
 
     <ItemGroup>
@@ -28,4 +33,5 @@
         <None Include="mods\**" CopyToOutputDirectory="PreserveNewest"/>
         <None Include="packs\**" CopyToOutputDirectory="PreserveNewest"/>
     </ItemGroup>
+    <Import Project="shared/graphics/managed_rules.targets"/>
 </Project>

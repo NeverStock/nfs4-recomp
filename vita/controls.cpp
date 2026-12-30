@@ -1,0 +1,186 @@
+#include "controls.hpp"
+#include "feedback.hpp"
+#include "game.hpp"
+#include "platform.hpp"
+#include "renderer.hpp"
+#include <cmath>
+#ifdef __vita__
+#include <psp2/ctrl.h>
+#elif defined(__SWITCH__)
+#include <switch.h>
+#include <cstdio>
+#include <cstring>
+#endif
+
+namespace nfs4vita {
+static PadSample pads[2];
+void set_pad_sample(unsigned player,PadSample pad){if(player<2)pads[player]=pad;}
+PadSample pad_sample(unsigned player){return player<2?pads[player]:PadSample{};}
+
+#ifdef __vita__
+void poll_vita_pad() {
+    static bool analog=false;
+    if(!analog)analog=sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE)>=0;
+    SceCtrlData data{};
+    if(sceCtrlPeekBufferPositive(0,&data,1)<=0){pads[0]={};return;}
+#ifdef NFS4_DIRECT_DRAWS
+    data.buttons=issues::filter_buttons(data.buttons);
+#endif
+    const u32 bits[]={SCE_CTRL_SELECT,0,0,SCE_CTRL_START,SCE_CTRL_UP,SCE_CTRL_RIGHT,
+        SCE_CTRL_DOWN,SCE_CTRL_LEFT,0,0,SCE_CTRL_LTRIGGER,SCE_CTRL_RTRIGGER,
+        SCE_CTRL_TRIANGLE,SCE_CTRL_CIRCLE,SCE_CTRL_CROSS,SCE_CTRL_SQUARE};
+    PadSample p{data.lx,data.ly,data.rx,data.ry,0xffff};
+    for(unsigned i=0;i<16;++i)if(data.buttons&bits[i])p.buttons&=~(1u<<i);
+    pads[0]=p;
+}
+#elif defined(__SWITCH__)
+namespace {
+bool exit_requested=false;
+
+// libnx centres each stick on zero, with positive Y pointing up. The game
+// keeps 128 as neutral and applies its own dead zones for steering and look.
+constexpr u8 stick_axis(int axis){
+    return axis<=-32768?0:axis>=32767?255:u8((axis+32768)>>8);
+}
+
+// Let the main loop unwind the game, audio and display in their normal order.
+// Swallow the release of the chord too, so it cannot pause or select a menu.
+u64 filter_exit(u64 buttons,u32 now){
+    constexpr u64 chord=HidNpadButton_Plus|HidNpadButton_Minus;
+    static bool holding=false,consumed=false;
+    static u32 start=0,last=0;
+    if((buttons&chord)==chord){
+        if(!holding||now-last>10)start=now; // new hold after a suspension
+        last=now;
+        holding=consumed=true;
+        if(now-start>=60)exit_requested=true;
+    }else{
+        holding=false;
+        if(!(buttons&chord))consumed=false;
+    }
+    return consumed?buttons&~chord:buttons;
+}
+}
+bool switch_exit_requested(){return exit_requested;}
+
+void poll_switch_pad(bool menu){
+    static PadState pad=[](){
+        PadState state{};
+        // The bridge's virtual pad can be assigned to a second player.
+        // Only merge controllers for an explicitly requested test launch.
+        constexpr char config[]="sdmc:/switch/nfs4hs/bridge-pad.cfg";
+        bool test=false;
+        if(auto* file=std::fopen(config,"rb")){
+            char line[48]{};
+            if(std::fgets(line,sizeof(line),file)){
+                line[std::strcspn(line,"\r\n")]=0;
+                test=std::strcmp(line,"all_controllers=1")==0;
+            }
+            std::fclose(file);
+            if(test)test=std::remove(config)==0;
+        }
+        padConfigureInput(test?8:1,HidNpadStyleSet_NpadFullCtrl);
+        if(test){
+            padInitializeAny(&state);
+            log_line("Bridge test input enabled for this launch");
+        }else padInitializeDefault(&state);
+        return state;
+    }();
+    padUpdate(&pad);
+    const bool connected=padIsConnected(&pad);
+    u64 buttons=filter_exit(connected?padGetButtons(&pad):0,vblank_count());
+    if(!connected){pads[0]={};return;}
+    const auto left=padGetStickPos(&pad,0),right=padGetStickPos(&pad,1);
+    // Convert stick directions only for menu navigation. During a race the
+    // left stick must not also send full-lock digital steering or LAN shortcuts.
+    if(menu&&!(buttons&HidNpadButton_Minus)){
+        if(buttons&HidNpadButton_StickLUp)buttons|=HidNpadButton_Up;
+        if(buttons&HidNpadButton_StickLRight)buttons|=HidNpadButton_Right;
+        if(buttons&HidNpadButton_StickLDown)buttons|=HidNpadButton_Down;
+        if(buttons&HidNpadButton_StickLLeft)buttons|=HidNpadButton_Left;
+    }
+    // Active-low serial order. A confirms and accelerates, B goes back,
+    // Y brakes and X operates the remaining face action.
+    constexpr u64 bits[]={HidNpadButton_Minus,HidNpadButton_StickL,HidNpadButton_StickR,HidNpadButton_Plus,
+        HidNpadButton_Up,HidNpadButton_Right,HidNpadButton_Down,HidNpadButton_Left,
+        HidNpadButton_ZL,HidNpadButton_ZR,HidNpadButton_L,HidNpadButton_R,
+        HidNpadButton_B,HidNpadButton_X,HidNpadButton_A,HidNpadButton_Y};
+    PadSample p{stick_axis(left.x),stick_axis(-left.y),stick_axis(right.x),stick_axis(-right.y),0xffff};
+    for(unsigned i=0;i<16;++i)if(buttons&bits[i])p.buttons&=~(1u<<i);
+    pads[0]=p;
+}
+#endif
+
+u32 Driving_Steering(u32 original,u32 player) {
+    const int delta=int(pad_sample(player).lx)-128;
+    const int magnitude=std::abs(delta)-15;
+    if(magnitude<=0)return original;
+    float axis=std::copysign(float(magnitude)/float(delta<0?113:112),float(delta));
+    if(!player&&race_test_enabled()){
+        static unsigned reported=0;
+        unsigned scene=graphics_scene_number();
+        unsigned leg=scene>=235&&scene<250?2:scene>=210&&scene<225?1:0;
+        if(leg&&reported<leg){
+            log_line("Live steering at scene %u, input %d, game steering %d",scene,delta,int(std::nearbyint(axis*127)));
+            reported=leg;
+        }
+    }
+    return static_cast<u8>(static_cast<int>(std::nearbyint(axis*127)));
+}
+
+static float yaw(Memory& m,u32 player,float offset=0) {
+    if(player>=2 || m.ReadU32(0x8013e508+4*player))return 0;
+    const auto pad=pad_sample(player);
+    int x=int(pad.rx)-128,y=128-int(pad.ry);
+    if(m.ReadU32(0x801144d0))x=-x;
+    if(x*x+y*y<=21*21)return 0;
+    return std::remainder(std::atan2(float(x),float(y))+offset,6.2831853071795864769f);
+}
+static float coord(Memory& m,u32 address){return float(static_cast<int32_t>(m.ReadU32(address)));}
+static void coord(Memory& m,u32 address,float value){m.WriteU32(address,static_cast<int32_t>(std::nearbyint(value)));}
+
+void Driving_Orbit(Memory& m,u32 player,u32 camera,u32 view) {
+    const u16 mode=m.ReadU16(camera+0x70);
+    const u32 car=m.ReadU32(camera);
+    if(mode<2 || mode>7 || !car)return;
+    float cx=coord(m,car+0xa0),cz=coord(m,car+0xa8);
+    if(!player&&race_test_enabled()){
+        static unsigned previous=0;
+        unsigned scene=graphics_scene_number();
+        if(scene>=previous+100){
+            auto p=pad_sample(0);
+            log_line("Race scene %u, camera %u, car XZ %d %d, right stick %u %u",scene,mode,
+                     int32_t(m.ReadU32(car+0xa0)),int32_t(m.ReadU32(car+0xa8)),p.rx,p.ry);
+            previous=scene;
+        }
+    }
+    float ax=coord(m,view)-cx,az=coord(m,view+8)-cz;
+    float fx=coord(m,car+0x108),fz=coord(m,car+0x110);
+    float angle=yaw(m,player,std::atan2(ax*fz-az*fx,-ax*fx-az*fz));
+    if(angle==0)return;
+    float s=std::sin(angle),c=std::cos(angle);
+    float dx=ax*c+az*s,dz=az*c-ax*s;
+    coord(m,view,cx+dx);
+    coord(m,view+8,cz+dz);
+    if(!player&&race_test_enabled()){
+        static bool logged=false;
+        if(!logged&&pad_sample(0).ry==255){
+            float dot=dx*fx+dz*fz;
+            log_line("Right stick down at scene %u, camera %u, position %s the car",
+                     graphics_scene_number(),mode,dot>0?"in front of":"behind");
+            logged=true;
+        }
+    }
+}
+void Driving_LookFromCar(Memory& m,u32 player,u32 camera,u32 view) {
+    if(m.ReadU16(camera+0x70)>1)return;
+    float angle=yaw(m,player);
+    if(angle==0)return;
+    float s=std::sin(angle),c=std::cos(angle);
+    for(unsigned i=0;i<12;i+=4) {
+        float right=coord(m,view+12+i),forward=coord(m,view+36+i);
+        coord(m,view+12+i,right*c-forward*s);
+        coord(m,view+36+i,forward*c+right*s);
+    }
+}
+}

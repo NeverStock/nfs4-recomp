@@ -15,6 +15,6 @@
   "toolchain": "Recompone",
   "approach": "Static recompilation",
   "maintainers": [
-    { "name": "mayhem", "link": "https://github.com/mayhemdotcpp" }
+    { "name": "NeverStock", "link": "https://github.com/NeverStock" }
   ]
 }

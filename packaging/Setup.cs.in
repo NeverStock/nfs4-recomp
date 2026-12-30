@@ -1,0 +1,115 @@
+// Compile with the .NET Framework compiler built into 64-bit Windows.
+// The same portable ZIP serves the updater and this offline installer.
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Need for Speed 4 - High Stakes Setup")]
+[assembly: AssemblyVersion("@VERSION@")]
+
+internal static class Setup
+{
+    const string Title = "Need for Speed 4: High Stakes";
+    const string Payload = "@SHA256@";
+
+    static void Unpack(string stage)
+    {
+        string prefix = Path.GetFullPath(stage) + Path.DirectorySeparatorChar;
+        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("portable.zip"))
+        using (var hash = SHA256.Create())
+        {
+            string actual = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+            if (!String.Equals(Payload, actual, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The download is incomplete or damaged.");
+            stream.Position = 0;
+            using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    string path = Path.GetFullPath(Path.Combine(stage, entry.FullName));
+                    if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                        entry.FullName.Contains(":") || Path.IsPathRooted(entry.FullName))
+                        throw new InvalidDataException("Invalid installation path.");
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    using (var input = entry.Open())
+                    using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+                    {
+                        input.CopyTo(output);
+                        if (output.Length != entry.Length)
+                            throw new InvalidDataException("Incomplete file in the download.");
+                    }
+                }
+            }
+        }
+        if (!File.Exists(Path.Combine(stage, "nfs4.exe")) ||
+            File.ReadAllText(Path.Combine(stage, "VERSION")).Trim() != "@VERSION@")
+            throw new InvalidDataException("Missing or incorrect game version.");
+    }
+
+    static void Shortcut(string game)
+    {
+        string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+        Directory.CreateDirectory(programs);
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+        dynamic link = shell.CreateShortcut(Path.Combine(programs, "Need for Speed 4 - High Stakes.lnk"));
+        link.TargetPath = game;
+        link.WorkingDirectory = Path.GetDirectoryName(game);
+        link.Description = Title;
+        link.IconLocation = game + ",0";
+        link.Save();
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        bool check = args.Length == 1 && args[0] == "--check-package";
+        string root = check ? Path.GetTempPath() : Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+        string destination = Path.Combine(root, "NFS4 High Stakes");
+        string stage = Path.Combine(root, ".nfs4-" + Guid.NewGuid().ToString("N"));
+        string game = Path.Combine(destination, "nfs4.exe");
+        try
+        {
+            if (!check)
+            {
+                if (Directory.Exists(destination))
+                {
+                    MessageBox.Show("This folder already exists:\n" + destination +
+                        "\n\nFor an existing installation, use the game's built-in updater. " +
+                        "Your saves and settings have been left in place.", Title);
+                    return 1;
+                }
+                if (MessageBox.Show("Install " + Title + " @VERSION@ for your Windows account?\n\n" +
+                    destination + "\n\nSetup adds a Start menu shortcut. On first launch, " +
+                    "select your own US disc image (SLUS-00826). Keep the CUE and BIN files together.",
+                    Title, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return 0;
+            }
+            Directory.CreateDirectory(stage);
+            if (!check) Cursor.Current = Cursors.WaitCursor;
+            Unpack(stage);
+            if (check) return 0;
+            Directory.Move(stage, destination);
+            Cursor.Current = Cursors.Default;
+            try { Shortcut(game); }
+            catch (Exception) { MessageBox.Show("Installed successfully. Open the game from\n" + game +
+                "\n\nWindows could not create the shortcut.", Title); }
+            if (MessageBox.Show("Installation complete. Play now?", Title,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                Process.Start(new ProcessStartInfo(game) { WorkingDirectory = destination });
+            return 0;
+        }
+        catch (Exception error)
+        {
+            if (!check) MessageBox.Show(error.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+        finally
+        {
+            if (Directory.Exists(stage)) Directory.Delete(stage, true);
+        }
+    }
+}

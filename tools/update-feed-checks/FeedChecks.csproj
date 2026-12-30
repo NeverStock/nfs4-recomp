@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>0.2.0</Version>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../patches/UpdateFeed.cs" Link="UpdateFeed.cs" />
+    <EmbeddedResource Include="$(FixtureHeader)" LogicalName="update-key" />
+  </ItemGroup>
+</Project>

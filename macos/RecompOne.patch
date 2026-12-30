@@ -1,0 +1,726 @@
+diff --git a/Gpu/Backends/Common/GlCore.cs b/Gpu/Backends/Common/GlCore.cs
+index e473a42..6cd32aa 100644
+--- a/Gpu/Backends/Common/GlCore.cs
++++ b/Gpu/Backends/Common/GlCore.cs
+@@ -250,6 +250,9 @@
+ 
+     public void SetDrawEnv(in HleDrawEnv env)
+     {
++        // A UI batch cannot share a flush with world draws. Capture the
++        // pre-HUD image before the first HUD primitive reaches the target.
++        if (IsMetal && _count != 0 && _env.FitHud != env.FitHud) Flush();
+         _env = env;
+     }
+ 
+@@ -358,13 +358,18 @@ public sealed partial class GlCore : IGpuBackend
+     private void Writeback(GlDisplayRt rt)
+     {
+         var s = GlVram.Scale;
+-        _gl.Disable(EnableCap.ScissorTest);
+-        _gl.BindFramebuffer(FramebufferTarget.ReadFramebuffer, rt.Fbo);
+-        _gl.BindFramebuffer(FramebufferTarget.DrawFramebuffer, _vram.Fbo);
+-        _gl.BlitFramebuffer(rt.Margin * s, 0, (rt.Margin + rt.W) * s, rt.H * s,
+-            rt.X * s, rt.Y * s, (rt.X + rt.W) * s, (rt.Y + rt.H) * s,
+-            ClearBufferMask.ColorBufferBit, BlitFramebufferFilter.Nearest);
+-        _gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
++        if (IsMetal)
++            Metal.metal_copy(rt.Tex, _vram.Texture, rt.Margin, 0, rt.X, rt.Y, rt.W, rt.H);
++        else
++        {
++            _gl.Disable(EnableCap.ScissorTest);
++            _gl.BindFramebuffer(FramebufferTarget.ReadFramebuffer, rt.Fbo);
++            _gl.BindFramebuffer(FramebufferTarget.DrawFramebuffer, _vram.Fbo);
++            _gl.BlitFramebuffer(rt.Margin * s, 0, (rt.Margin + rt.W) * s, rt.H * s,
++                rt.X * s, rt.Y * s, (rt.X + rt.W) * s, (rt.Y + rt.H) * s,
++                ClearBufferMask.ColorBufferBit, BlitFramebufferFilter.Nearest);
++            _gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
++        }
+         rt.Dirty = false;
+         InvalidateResolvedMaterials(rt.X, rt.Y, rt.W, rt.H);
+         Assets.Textures.VramTracker.MarkGpuWrite(rt.X, rt.Y, rt.W, rt.H);
+@@ -375,6 +380,11 @@ public sealed partial class GlCore : IGpuBackend
+         int x0 = Math.Max(rx, rt.X), y0 = Math.Max(ry, rt.Y);
+         int x1 = Math.Min(rx + rw, rt.X + rt.W), y1 = Math.Min(ry + rh, rt.Y + rt.H);
+         if (x0 >= x1 || y0 >= y1) return;
++        if (IsMetal)
++        {
++            Metal.metal_copy(_vram.Texture, rt.Tex, x0, y0, x0 - rt.X + rt.Margin, y0 - rt.Y, x1 - x0, y1 - y0);
++            return;
++        }
+         var s = GlVram.Scale;
+         _gl.Disable(EnableCap.ScissorTest);
+         _gl.BindFramebuffer(FramebufferTarget.ReadFramebuffer, _vram.Fbo);
+@@ -583,6 +593,7 @@ public sealed partial class GlCore : IGpuBackend
+     private unsafe uint EnsureRepTexture(Assets.ReplacementTexture tex)
+     {
+         if (_repTextures.TryGetValue(tex, out var handle)) return handle;
++        if (IsMetal) return _repTextures[tex] = Metal.Upload(tex.Rgba, tex.Width, tex.Height);
+ 
+         _gl.ActiveTexture(TextureUnit.Texture7);
+         handle = _gl.GenTexture();
+@@ -602,6 +613,7 @@ public sealed partial class GlCore : IGpuBackend
+     private unsafe uint EnsureRepClut(Assets.ReplacementClut clut)
+     {
+         if (_repCluts.TryGetValue(clut, out var handle)) return handle;
++        if (IsMetal) return _repCluts[clut] = Metal.Upload(clut.Rgba, clut.Count, 1);
+ 
+         _gl.ActiveTexture(TextureUnit.Texture7);
+         handle = _gl.GenTexture();
+@@ -903,6 +915,13 @@ public sealed partial class GlCore : IGpuBackend
+             x + w < rt.X + rt.W || y + h < rt.Y + rt.H) return;
+         
+         Flush();
++        if (IsMetal)
++        {
++            Metal.metal_fill(rt.Tex, 0, 0, rt.Margin, rt.H, color15);
++            Metal.metal_fill(rt.Tex, rt.Margin + rt.W, 0, rt.Margin, rt.H, color15);
++            rt.LastMarginFrame = _frame;
++            return;
++        }
+         var left = (uint)(rt.Margin * GlVram.Scale);
+         var right = (uint)((rt.Margin + rt.W) * GlVram.Scale);
+         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, rt.Fbo);
+@@ -923,6 +942,13 @@ public sealed partial class GlCore : IGpuBackend
+         if (rt.Margin <= 0 || rt.LastMarginFrame == _frame) return;
+         rt.LastMarginFrame = _frame;
+ 
++        if (IsMetal)
++        {
++            Metal.metal_fill(rt.Tex, 0, 0, rt.Margin, rt.H, 0);
++            Metal.metal_fill(rt.Tex, rt.Margin + rt.W, 0, rt.Margin, rt.H, 0);
++            rt.LastMarginFrame = _frame;
++            return;
++        }
+         var s = GlVram.Scale;
+         var left = rt.Margin * s;
+         var right = (rt.Margin + rt.W) * s;
+@@ -941,6 +967,11 @@ public sealed partial class GlCore : IGpuBackend
+     private void FillRtFull(GlDisplayRt rt, ushort color15)
+     {
+         rt.InvalidateDepth();
++        if (IsMetal)
++        {
++            Metal.metal_fill(rt.Tex, 0, 0, rt.Wide1x, rt.H, color15);
++            return;
++        }
+         float r = (color15 & 0x1F) / 31f, g = ((color15 >> 5) & 0x1F) / 31f, b = ((color15 >> 10) & 0x1F) / 31f;
+         var a = (color15 & 0x8000) != 0 ? 1f : 0f;
+         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, rt.Fbo);
+@@ -976,6 +1007,11 @@ public sealed partial class GlCore : IGpuBackend
+ 
+     public int RegisterImage(ReadOnlySpan<byte> rgba, int width, int height)
+     {
++        if (IsMetal)
++        {
++            _images.Add(Metal.Upload(rgba, width, height));
++            return _images.Count - 1;
++        }
+         _gl.ActiveTexture(TextureUnit.Texture7);
+         var t = _gl.GenTexture();
+         _gl.BindTexture(TextureTarget.Texture2D, t);
+@@ -996,6 +1032,82 @@ public sealed partial class GlCore : IGpuBackend
+         if (_count == 0) return;
+ 
+         var rt = _kTarget;
++        var destW = rt == null ? GlVram.Width : rt.TexW;
++        var destH = rt == null ? GlVram.Height : rt.TexH;
++
++        var s = GlVram.Scale;
++        int clipX0, clipY0, clipX1, clipY1;
++        if (rt == null)
++        {
++            clipX0 = _kClipX0;
++            clipY0 = _kClipY0;
++            clipX1 = _kClipX1;
++            clipY1 = _kClipY1;
++        }
++        else
++        {
++            clipX0 = (int)MathF.Floor(FitCoordinate(_kClipX0 - rt.X, 0, rt.W, _hudScaleX) + _hudOffsetX) + rt.Margin;
++            clipY0 = (int)MathF.Floor(FitCoordinate(_kClipY0 - rt.Y, 0, rt.H, _hudScaleY));
++            clipX1 = (int)MathF.Ceiling(FitCoordinate(_kClipX1 + 1 - rt.X, 0, rt.W, _hudScaleX) + _hudOffsetX) - 1 + rt.Margin;
++            clipY1 = (int)MathF.Ceiling(FitCoordinate(_kClipY1 + 1 - rt.Y, 0, rt.H, _hudScaleY)) - 1;
++            if (rt.Margin > 0 && _kClipX0 <= rt.X && _kClipX1 >= rt.X + rt.W - 1)
++            {
++                clipX0 = 0;
++                clipX1 = rt.Wide1x - 1;
++            }
++        }
++
++        clipX0 = Math.Max(0, clipX0);
++        clipY0 = Math.Max(0, clipY0);
++        clipX1 = Math.Min(destW / s - 1, clipX1);
++        clipY1 = Math.Min(destH / s - 1, clipY1);
++        if (IsMetal)
++            DrawMetal(rt, clipX0, clipY0, clipX1, clipY1);
++        else
++            DrawGl(rt, destW, destH, clipX0, clipY0, clipX1, clipY1);
++
++        if (rt != null)
++        {
++            rt.Dirty = true;
++            rt.LastDrawFrame = _frame;
++        }
++        else
++        {
++            var x0 = Math.Max(_kClipX0, (int)Math.Floor(_drawMinX));
++            var y0 = Math.Max(_kClipY0, (int)Math.Floor(_drawMinY));
++            var x1 = Math.Min(_kClipX1, (int)Math.Ceiling(_drawMaxX));
++            var y1 = Math.Min(_kClipY1, (int)Math.Ceiling(_drawMaxY));
++            if (x1 >= x0 && y1 >= y0)
++            {
++                InvalidateResolvedMaterials(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
++                Assets.Textures.VramTracker.MarkGpuWrite(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
++                if (!_vramDirty)
++                {
++                    _vramDirty = true;
++                    _vdX0 = x0;
++                    _vdY0 = y0;
++                    _vdX1 = x1 + 1;
++                    _vdY1 = y1 + 1;
++                }
++                else
++                {
++                    if (x0 < _vdX0) _vdX0 = x0;
++                    if (y0 < _vdY0) _vdY0 = y0;
++                    if (x1 + 1 > _vdX1) _vdX1 = x1 + 1;
++                    if (y1 + 1 > _vdY1) _vdY1 = y1 + 1;
++                }
++            }
++        }
++
++        _count = 0;
++        _skyEdgeCount = 0;
++        _kSamplesVram = false;
++    }
++
++
++
++    private void DrawGl(GlDisplayRt? rt, int destW, int destH, int clipX0, int clipY0, int clipX1, int clipY1)
++    {
+         uint destTex;
+         if (rt == null)
+         {
+@@ -1009,9 +1121,6 @@ public sealed partial class GlCore : IGpuBackend
+             destTex = rt.Tex;
+         }
+ 
+-        var destW = rt == null ? GlVram.Width : rt.TexW;
+-        var destH = rt == null ? GlVram.Height : rt.TexH;
+-
+         GpuGlAccess.Gl = _gl;
+         GpuGlAccess.TargetFbo = rt == null ? _vram.Fbo : rt.Fbo;
+         GpuGlAccess.TargetWidth = destW;
+@@ -1041,31 +1150,6 @@ public sealed partial class GlCore : IGpuBackend
+         _gl.Enable(EnableCap.ScissorTest);
+         var s = GlVram.Scale;
+ 
+-        int clipX0, clipY0, clipX1, clipY1;
+-        if (rt == null)
+-        {
+-            clipX0 = _kClipX0;
+-            clipY0 = _kClipY0;
+-            clipX1 = _kClipX1;
+-            clipY1 = _kClipY1;
+-        }
+-        else
+-        {
+-            clipX0 = (int)MathF.Floor(FitCoordinate(_kClipX0 - rt.X, 0, rt.W, _hudScaleX) + _hudOffsetX) + rt.Margin;
+-            clipY0 = (int)MathF.Floor(FitCoordinate(_kClipY0 - rt.Y, 0, rt.H, _hudScaleY));
+-            clipX1 = (int)MathF.Ceiling(FitCoordinate(_kClipX1 + 1 - rt.X, 0, rt.W, _hudScaleX) + _hudOffsetX) - 1 + rt.Margin;
+-            clipY1 = (int)MathF.Ceiling(FitCoordinate(_kClipY1 + 1 - rt.Y, 0, rt.H, _hudScaleY)) - 1;
+-            if (rt.Margin > 0 && _kClipX0 <= rt.X && _kClipX1 >= rt.X + rt.W - 1)
+-            {
+-                clipX0 = 0;
+-                clipX1 = rt.Wide1x - 1;
+-            }
+-        }
+-
+-        clipX0 = Math.Max(0, clipX0);
+-        clipY0 = Math.Max(0, clipY0);
+-        clipX1 = Math.Min(destW / s - 1, clipX1);
+-        clipY1 = Math.Min(destH / s - 1, clipY1);
+         var bx0 = (int)Math.Floor(_drawMinX) + (rt == null ? 0 : rt.Margin - rt.X);
+         var by0 = (int)Math.Floor(_drawMinY) - (rt == null ? 0 : rt.Y);
+         var bx1 = (int)Math.Ceiling(_drawMaxX) + (rt == null ? 0 : rt.Margin - rt.X);
+@@ -1268,42 +1352,6 @@ public sealed partial class GlCore : IGpuBackend
+ 
+         _gl.Disable(EnableCap.StencilTest);
+         _gl.Disable(EnableCap.ScissorTest);
+-        if (rt != null)
+-        {
+-            rt.Dirty = true;
+-            rt.LastDrawFrame = _frame;
+-        }
+-        else
+-        {
+-            var x0 = Math.Max(_kClipX0, (int)Math.Floor(_drawMinX));
+-            var y0 = Math.Max(_kClipY0, (int)Math.Floor(_drawMinY));
+-            var x1 = Math.Min(_kClipX1, (int)Math.Ceiling(_drawMaxX));
+-            var y1 = Math.Min(_kClipY1, (int)Math.Ceiling(_drawMaxY));
+-            if (x1 >= x0 && y1 >= y0)
+-            {
+-                InvalidateResolvedMaterials(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+-                Assets.Textures.VramTracker.MarkGpuWrite(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+-                if (!_vramDirty)
+-                {
+-                    _vramDirty = true;
+-                    _vdX0 = x0;
+-                    _vdY0 = y0;
+-                    _vdX1 = x1 + 1;
+-                    _vdY1 = y1 + 1;
+-                }
+-                else
+-                {
+-                    if (x0 < _vdX0) _vdX0 = x0;
+-                    if (y0 < _vdY0) _vdY0 = y0;
+-                    if (x1 + 1 > _vdX1) _vdX1 = x1 + 1;
+-                    if (y1 + 1 > _vdY1) _vdY1 = y1 + 1;
+-                }
+-            }
+-        }
+-        _count = 0;
+-        _skyEdgeCount = 0;
+-        _kSamplesVram = false;
+-
+         void DrawPass(int first, uint count, bool transparent, bool wheel, int blend)
+         {
+             if (ownerId != 0 && !transparent)
+@@ -1371,6 +1417,7 @@ public sealed partial class GlCore : IGpuBackend
+ 
+         if (rgb24 && _movieFrameReady && _movieWidth == w && _movieHeight == h)
+         {
++            if (IsMetal) return (_movieTexture, w, h, aspect);
+             var movie = ApplyPostFx(_movieTexture, w, h);
+             _gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+             return (movie, w, h, aspect);
+@@ -1381,6 +1428,19 @@ public sealed partial class GlCore : IGpuBackend
+         var presentScale = !rgb24 && preserveGeometry ? GlVram.Scale : 1;
+         var fbW = w1x * presentScale;
+         var fbH = h1x * presentScale;
++        if (IsMetal)
++        {
++            if (_presentTex == 0 || fbW != _presentW || fbH != _presentH)
++            {
++                Metal.metal_delete(_presentTex);
++                _presentTex = Metal.metal_texture(fbW, fbH);
++                (_presentW, _presentH) = (fbW, fbH);
++            }
++            Metal.RaceTexture = race ? _presentTex : 0;
++            Metal.metal_display(src?.Tex ?? _vram.Texture, _presentTex, dispX - (src?.X ?? 0),
++                dispY - (src?.Y ?? 0), w1x, h1x, rgb24 ? 1 : race ? Host.HostWindow.GraphicsOptions.RaceAA : 0);
++            return (_presentTex, fbW, fbH, aspect);
++        }
+         EnsurePresentSize(fbW, fbH);
+ 
+         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, _presentFbo);
+@@ -1534,6 +1595,7 @@ public sealed partial class GlCore : IGpuBackend
+ 
+     public void Dispose()
+     {
++        if (IsMetal) { Ready = false; Metal.metal_shutdown(); return; }
+         DisposeResolvedMaterials();
+         if (_meshLights != 0) _gl.DeleteBuffer(_meshLights);
+         if (_meshVao != 0) _gl.DeleteVertexArray(_meshVao);
+diff --git a/Gpu/Backends/Common/GlDisplayRt.cs b/Gpu/Backends/Common/GlDisplayRt.cs
+index 4b082ea..3178695 100644
+--- a/Gpu/Backends/Common/GlDisplayRt.cs
++++ b/Gpu/Backends/Common/GlDisplayRt.cs
+@@ -36,6 +36,7 @@ public sealed class GlDisplayRt
+ 
+     public unsafe void Create(GL gl)
+     {
++        if (gl == null) { Tex = Metal.metal_texture(TexW, TexH); return; }
+         Tex = gl.GenTexture();
+         gl.BindTexture(TextureTarget.Texture2D, Tex);
+         gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)GLEnum.Nearest);
+@@ -79,9 +80,17 @@ public sealed class GlDisplayRt
+     }
+     
+     public void InvalidateDepth() => _depthScene = -1;
++
++    internal bool StartMetalDepth(long scene)
++    {
++        bool changed = scene != _depthScene;
++        _depthScene = scene;
++        return changed;
++    }
+     
+     public void Destroy(GL gl)
+     {
++        if (gl == null) { Metal.metal_delete(Tex); Tex = 0; return; }
+         if (_depth != 0) gl.DeleteRenderbuffer(_depth);
+         _depth = 0;
+         _depthScene = -1;
+diff --git a/Gpu/Backends/Common/GlIndexedScenes.cs b/Gpu/Backends/Common/GlIndexedScenes.cs
+index 96a7c55..edf2a2c 100644
+--- a/Gpu/Backends/Common/GlIndexedScenes.cs
++++ b/Gpu/Backends/Common/GlIndexedScenes.cs
+@@ -18,7 +18,7 @@ public sealed partial class GlCore
+     private int _meshPalette, _meshLit;
+     private int _meshBasis, _meshFit, _meshShift, _meshCutoff, _meshBlend;
+ 
+-    public bool SupportsIndexedScenes => _meshProgram != 0;
++    public bool SupportsIndexedScenes => IsMetal || _meshProgram != 0;
+ 
+     private void InitIndexedScenes()
+     {
+@@ -105,6 +105,17 @@ public sealed partial class GlCore
+ 
+     private unsafe MeshBuffers UploadMesh(IndexedMesh mesh)
+     {
++        if (IsMetal)
++        {
++            fixed (byte* v = mesh.Vertices)
++            fixed (ushort* i = mesh.Indices)
++            {
++                var pair = new MeshBuffers(Metal.metal_buffer(v, mesh.Vertices.Length),
++                    Metal.metal_buffer(i, mesh.Indices.Length * 2));
++                _residentMeshes.Add((new WeakReference(mesh), pair));
++                return pair;
++            }
++        }
+         var buffers = new MeshBuffers(_gl.GenBuffer(), _gl.GenBuffer());
+         _gl.BindBuffer(BufferTargetARB.ArrayBuffer, buffers.Vertices);
+         fixed (byte* vertices = mesh.Vertices)
+@@ -119,6 +130,12 @@ public sealed partial class GlCore
+ 
+     private unsafe AtlasTexture AllocateAtlas(MeshAtlas atlas)
+     {
++        if (IsMetal)
++        {
++            var page = new AtlasTexture(Metal.metal_texture(atlas.Width, atlas.Height));
++            _residentAtlases.Add((new WeakReference(atlas), page));
++            return page;
++        }
+         var texture = new AtlasTexture(_gl.GenTexture());
+         _gl.BindTexture(TextureTarget.Texture2D, texture.Id);
+         _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)GLEnum.Linear);
+@@ -154,14 +171,23 @@ public sealed partial class GlCore
+         _residentMeshes.RemoveAll(entry =>
+         {
+             if (entry.Owner.IsAlive) return false;
+-            _gl.DeleteBuffer(entry.Buffers.Vertices);
+-            _gl.DeleteBuffer(entry.Buffers.Indices);
++            if (IsMetal)
++            {
++                Metal.metal_delete(entry.Buffers.Vertices);
++                Metal.metal_delete(entry.Buffers.Indices);
++            }
++            else
++            {
++                _gl.DeleteBuffer(entry.Buffers.Vertices);
++                _gl.DeleteBuffer(entry.Buffers.Indices);
++            }
+             return true;
+         });
+         _residentAtlases.RemoveAll(entry =>
+         {
+             if (entry.Owner.IsAlive) return false;
+-            _gl.DeleteTexture(entry.Texture.Id);
++            if (IsMetal) Metal.metal_delete(entry.Texture.Id);
++            else _gl.DeleteTexture(entry.Texture.Id);
+             return true;
+         });
+     }
+@@ -172,6 +198,7 @@ public sealed partial class GlCore
+         Flush();
+         var rt = Classify();
+         if (rt == null) return;
++        if (IsMetal) { DrawMetalScene(scene, rt); return; }
+ 
+         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, rt.Fbo);
+         _gl.Viewport(0, 0, (uint)rt.TexW, (uint)rt.TexH);
+diff --git a/Gpu/Backends/Common/GlMovie.cs b/Gpu/Backends/Common/GlMovie.cs
+index e061b08..c26e118 100644
+--- a/Gpu/Backends/Common/GlMovie.cs
++++ b/Gpu/Backends/Common/GlMovie.cs
+@@ -12,6 +12,17 @@ public sealed partial class GlCore
+     {
+         _movieFrameReady = width > 0 && height > 0;
+         if (!_movieFrameReady) return;
++        if (IsMetal)
++        {
++            if ((_movieWidth, _movieHeight) != (width, height))
++            {
++                Metal.metal_delete(_movieTexture);
++                _movieTexture = 0;
++                (_movieWidth, _movieHeight) = (width, height);
++            }
++            _movieTexture = Metal.Upload(rgb, width, height, 3, _movieTexture);
++            return;
++        }
+ 
+         _gl.ActiveTexture(TextureUnit.Texture0);
+         if (_movieTexture == 0)
+diff --git a/Gpu/Backends/Common/GlResolvedMaterials.cs b/Gpu/Backends/Common/GlResolvedMaterials.cs
+index c95b3bb..3f9c582 100644
+--- a/Gpu/Backends/Common/GlResolvedMaterials.cs
++++ b/Gpu/Backends/Common/GlResolvedMaterials.cs
+@@ -77,6 +77,7 @@ public sealed partial class GlCore
+ 
+     private unsafe bool InitResolvedMaterials()
+     {
++        if (IsMetal) return true;
+         if (_materialProgramTried) return _resolvedPages != 0;
+         _materialProgramTried = true;
+         _materialProgram = GlShaders.BuildFullscreen(_gl, GlShaders.FullscreenVs, ResolveMaterialFs, "resolved materials");
+@@ -247,6 +248,13 @@ public sealed partial class GlCore
+ 
+     private void DrawResolvedMaterial(MaterialPage material, MaterialKey key, int kind)
+     {
++        if (IsMetal)
++        {
++            Metal.metal_resolve(_vram.Texture, _resolvedPages, material.Layer, material.Pixels.X, material.Pixels.Y,
++                material.Palette?.X ?? 0, material.Palette?.Y ?? 0, kind, key.Override);
++            _materialUploads++;
++            return;
++        }
+         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, _materialFbo);
+         _gl.FramebufferTextureLayer(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0,
+             _resolvedPages, 0, material.Layer);
+diff --git a/Host/Window/HostWindow.cs b/Host/Window/HostWindow.cs
+--- a/Host/Window/HostWindow.cs
++++ b/Host/Window/HostWindow.cs
+@@ -31,6 +31,8 @@
+ 
+     private static unsafe float QueryDpiScale()
+     {
++        if (UseMetal && _window is { } window && window.Size.X > 0 && window.FramebufferSize.X > 0)
++            return (float)window.FramebufferSize.X / window.Size.X;
+         try
+         {
+             var glfw = Silk.NET.GLFW.Glfw.GetApi();
+@@ -66,12 +68,7 @@
+ 
+     private static GraphicsAPI[] ApiChain()
+     {
+-        if (OperatingSystem.IsMacOS())
+-            return
+-            [
+-                new GraphicsAPI(ContextAPI.OpenGL, ContextProfile.Core, ContextFlags.ForwardCompatible,
+-                    new APIVersion(4, 1))
+-            ];
++        if (UseMetal) return [GraphicsAPI.None];
+ 
+         var requested = Hle.GpuBackendFactory.Parse(ConfigManager.View.GpuBackend);
+         var core45 = new GraphicsAPI(ContextAPI.OpenGL, ContextProfile.Core, ContextFlags.Default,
+@@ -103,7 +100,8 @@
+                 {
+                     Size = new Vector2D<int>(1280, 720),
+                     Title = title,
+-                    VSync = ConfigManager.View.VSync,
++                    VSync = !UseMetal && ConfigManager.View.VSync,
++                    ShouldSwapAutomatically = !UseMetal,
+                     UpdatesPerSecond = 0,
+                     FramesPerSecond = 0,
+                     WindowState = WindowState.Normal,
+@@ -118,11 +116,12 @@
+                 _window.Render += OnRender;
+                 _window.Closing += OnClosing;
+                 _window.Initialize();
+-                Console.WriteLine($"[Host] gl context {api.Version.MajorVersion}.{api.Version.MinorVersion} {api.Profile}");
++                if (!UseMetal) Console.WriteLine($"[Host] gl context {api.Version.MajorVersion}.{api.Version.MinorVersion} {api.Profile}");
+                 return;
+             }
+             catch (Exception e)
+             {
++                if (UseMetal) throw new InvalidOperationException("Metal initialization failed", e);
+                 Console.Error.WriteLine(
+                     $"[Host] context {api.Version.MajorVersion}.{api.Version.MinorVersion} unavailable: {e.Message}");
+                 _window = null;
+@@ -466,25 +465,28 @@
+         var input = _window!.CreateInput();
+         InputManager.Initialize(input);
+ 
+-        if (_pendingIcon is { } icon) Apply(icon);
+-
+-        _gl = GL.GetApi(_window);
+-        _gl.ClearColor(0.08f, 0.08f, 0.08f, 1f);
+-
+-        var fb = _window!.FramebufferSize;
+-        _gl.Viewport(0, 0, (uint)fb.X, (uint)fb.Y);
+-        _window.FramebufferResize += size => _gl?.Viewport(0, 0, (uint)size.X, (uint)size.Y);
+-        _displayTex = CreateTexture(_gl);
++        if (!UseMetal && _pendingIcon is { } icon) Apply(icon);
+ 
+         Hle.GlVram.Scale = ConfigManager.View.RenderScale;
+-        _glBackend = (Hle.GlCore)Hle.GpuBackendFactory.Create(_gl,
+-            Hle.GpuBackendFactory.Parse(ConfigManager.View.GpuBackend));
+-        _glBackend.InitGl();
+-        Hle.GpuHle.Active = _glBackend.Ready;
++        if (UseMetal) InitMetal(input);
++        else
++        {
++            _gl = GL.GetApi(_window);
++            _gl.ClearColor(0.08f, 0.08f, 0.08f, 1f);
++
++            var fb = _window!.FramebufferSize;
++            _gl.Viewport(0, 0, (uint)fb.X, (uint)fb.Y);
++            _window.FramebufferResize += size => _gl?.Viewport(0, 0, (uint)size.X, (uint)size.Y);
++            _displayTex = CreateTexture(_gl);
++
++            _glBackend = (Hle.GlCore)Hle.GpuBackendFactory.Create(_gl,
++                Hle.GpuBackendFactory.Parse(ConfigManager.View.GpuBackend));
++            _glBackend.InitGl();
++            _imgui = new ImGuiController(_gl, _window, input, null, ConfigureImGui);
++        }
++        Hle.GpuHle.Active = _glBackend!.Ready;
+         Hle.GpuHle.Backend = new Interp.InterpBackend(_glBackend);
+         ApplySwapInterval();
+-
+-        _imgui = new ImGuiController(_gl, _window, input, null, ConfigureImGui);
+ 
+         PanelManager.Register(new OutputPanel());
+         PopupManager.Register(new ModLoadingPopup());
+@@ -520,7 +522,7 @@
+ 
+     public static void SetVSync(bool on)
+     {
+-        if (_window != null) _window.VSync = on;
++        if (!UseMetal && _window != null) _window.VSync = on;
+         FrameClock.VSync = on;
+         Interp.Interp.VSync = on;
+         ApplySwapInterval();
+@@ -548,6 +550,11 @@
+             Console.WriteLine($"[Host] monitor refresh: {refresh} hz");
+         }
+         
++        if (UseMetal)
++        {
++            Hle.Metal.metal_vsync(Interp.Interp.VSync ? 1 : 0);
++            return;
++        }
+         var interval = Interp.Interp.VSync ? -1 : 0;
+         if (!SetSwapInterval(interval)) interval = SetSwapInterval(1) ? 1 : 0;
+         
+@@ -594,14 +601,17 @@
+     private static void OnRender(double dt)
+     {
+         var gl = _gl!;
+-        _imgui!.Update((float)dt);
+-
+-        gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+         var fbDef = _window!.FramebufferSize;
+-        gl.Viewport(0, 0, (uint)fbDef.X, (uint)fbDef.Y);
+-        var clear = Theme.Background;
+-        gl.ClearColor(clear.X, clear.Y, clear.Z, 1f);
+-        gl.Clear(ClearBufferMask.ColorBufferBit);
++        if (UseMetal) UpdateMetal(dt);
++        else
++        {
++            _imgui!.Update((float)dt);
++            gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
++            gl.Viewport(0, 0, (uint)fbDef.X, (uint)fbDef.Y);
++            var clear = Theme.Background;
++            gl.ClearColor(clear.X, clear.Y, clear.Z, 1f);
++            gl.Clear(ClearBufferMask.ColorBufferBit);
++        }
+ 
+         // An idle repaint has no new commands. Keep the completed texture
+         // and its layout while the game changes display registers.
+@@ -616,8 +626,11 @@
+                     page?.Rgb24 ?? gpu.Display24Bit,
+                     wf.X, wf.Y, _scheduled?.SceneAspect ?? 0);
+                 if (tex != 0) OutputPanel.SetTexture(tex, tw, th, aspect);
+-                gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+-                gl.Viewport(0, 0, (uint)wf.X, (uint)wf.Y);
++                if (!UseMetal)
++                {
++                    gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
++                    gl.Viewport(0, 0, (uint)wf.X, (uint)wf.Y);
++                }
+             }
+             else
+             {
+@@ -628,9 +641,10 @@
+         PanelManager.DrawPanels();
+         PopupManager.Draw();
+         DrawOverlay?.Invoke();
++        if (UseMetal) { RenderMetal(); return; }
+         gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+         gl.Viewport(0, 0, (uint)fbDef.X, (uint)fbDef.Y);
+-        _imgui.Render();
++        _imgui!.Render();
+         // DoRender swaps after this callback. Resolve the game image and HUD
+         // before waiting, to keep their variable cost out of the swap interval.
+         if (_scheduled is { } scheduled) Runtime.BeforeSwap(scheduled);
+@@ -646,6 +660,7 @@
+         PopupManager.Shutdown();
+         _glBackend?.Dispose();
+         _imgui?.Dispose();
++        if (_metalGui != 0) ImGui.DestroyContext(_metalGui);
+         _gl?.DeleteTexture(_displayTex);
+     }
+ 
+@@ -675,6 +690,7 @@
+ 
+     public static uint UploadTexture(byte[] rgba, int width, int height)
+     {
++        if (UseMetal) return Hle.Metal.Upload(rgba, width, height);
+         if (_gl == null || width <= 0 || height <= 0) return 0;
+         var needed = width * height * 4;
+         if (rgba.Length < needed) return 0;
+@@ -703,6 +719,13 @@
+         var needed = w * h * 3;
+         if (_rgbDisplay.Length < needed) _rgbDisplay = new byte[needed];
+         ConvertDisplay(gpu, w, h);
++        if (UseMetal)
++        {
++            Hle.Metal.metal_delete(_displayTex);
++            _displayTex = Hle.Metal.Upload(_rgbDisplay, w, h, 3);
++            OutputPanel.SetTexture(_displayTex, w, h);
++            return;
++        }
+         gl.BindTexture(TextureTarget.Texture2D, _displayTex);
+         gl.TexImage2D<byte>(TextureTarget.Texture2D, 0, InternalFormat.Rgb, (uint)w, (uint)h, 0,
+             PixelFormat.Rgb, PixelType.UnsignedByte, _rgbDisplay.AsSpan(0, needed));
+diff --git a/Host/Window/Panels/Debug/OutputPanel.cs b/Host/Window/Panels/Debug/OutputPanel.cs
+--- a/Host/Window/Panels/Debug/OutputPanel.cs
++++ b/Host/Window/Panels/Debug/OutputPanel.cs
+@@ -53,7 +53,11 @@
+             if (avail.X > 0 && avail.Y > 0)
+             {
+                 Hle.Display.ViewportAspect = avail.X / avail.Y;
+-                var size = FitAspect(new Vector2(_aspect, 1f), avail);
++                bool fill = _texId == Hle.Metal.RaceTexture && Hle.Display.AdaptiveCamera ||
++                            Config.ConfigManager.View.Fullscreen && HostWindow.DisplayModes.Fill;
++                var size = fill ? avail : FitAspect(new Vector2(_aspect, 1f), avail);
++                if (_texId == Hle.Metal.RaceTexture)
++                    Hle.Metal.Scale(_texId, (int)MathF.Round(size.X), (int)MathF.Round(size.Y));
+                 var start = ImGui.GetCursorScreenPos() + (avail - size) * 0.5f;
+                 ImGui.GetWindowDrawList().AddImage((nint)_texId, start, start + size);
+             }
+diff --git a/Gpu/Interp/Interp.cs b/Gpu/Interp/Interp.cs
+--- a/Gpu/Interp/Interp.cs
++++ b/Gpu/Interp/Interp.cs
+@@ -38,7 +38,16 @@
+         return vsync && refreshRate > 0 ? Math.Min(target, refreshRate) : target;
+     }
+     
+-    public static int EffectiveTarget => Available ? Resolve(TargetFps, RefreshRate, VSync) : Native;
++    public static int OutputTarget => Available ? Resolve(TargetFps, RefreshRate, VSync) : Native;
++    public static int EffectiveTarget
++    {
++        get
++        {
++            int rate = OutputTarget;
++            return Hle.Metal.Generating && Hle.Display.RaceActive && VSync &&
++                rate >= 100 && (rate & 1) == 0 && rate <= RefreshRate ? rate / 2 : rate;
++        }
++    }
+     
+     public static void Load()
+     {
+diff --git a/Host/Window/GraphicsOptions.cs b/Host/Window/GraphicsOptions.cs
+--- a/Host/Window/GraphicsOptions.cs
++++ b/Host/Window/GraphicsOptions.cs
+@@ -78,7 +78,7 @@
+             if (FrameRate.Shown && FrameRate.Available)
+             {
+                 int target = FrameRate.TargetFps;
+-                int effective = FrameRate.EffectiveTarget;
++                int effective = FrameRate.OutputTarget;
+                 string value = target == FrameRate.Native ? "NATIVE" :
+                     effective < target ? $"{target} CAP {effective}" : $"{target} FPS";
+                 rows.Add(new("FRAME RATE", value, delta =>

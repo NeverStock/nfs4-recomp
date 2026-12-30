@@ -3,10 +3,24 @@
 # .\build.ps1 -Runtime linux-x64   Linux build in build\linux-x64\ (also works from Windows)
 param(
     [string]$Runtime = 'win-x64',
-    [switch]$Recompiler
+    [switch]$Recompiler,
+    [string]$NativeCompiler = $env:NFS4_CXX,
+    [switch]$SkipVendorUpscalers
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+$toolDir = Join-Path $root 'build/.tools'
+if ($env:OS -eq 'Windows_NT' -and (Test-Path (Join-Path $toolDir 'dotnet/dotnet.exe'))) {
+    $env:DOTNET_ROOT = Join-Path $toolDir 'dotnet'
+    $env:Path = "$env:DOTNET_ROOT;$(Join-Path $toolDir 'python');$env:Path"
+    $env:DOTNET_CLI_HOME = Join-Path $toolDir 'cli-home'
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    $env:NUGET_PACKAGES = Join-Path $toolDir 'nuget'
+    if ($Runtime -eq 'win-x64') {
+        $env:RestoreSources = $env:NUGET_PACKAGES
+        $env:NuGetAudit = 'false'
+    }
+}
 $out = Join-Path $root "build/$Runtime"
 $recompilerDir = Join-Path $root 'external/RecompOne/RecompOne.Recompiler'
 $recompilerProj = Join-Path $recompilerDir 'RecompOne.Recompiler.csproj'
@@ -16,9 +30,11 @@ $recompilerDll = Join-Path $recompilerDir 'bin/Release/net10.0/recompone.dll'
 $csc = @()
 if ($env:OS -eq 'Windows_NT') { $csc = '-p:UseSharedCompilation=false', "-p:CscToolPath=$root", '-p:CscToolExe=csc.cmd' }
 
-if (-not (Test-Path $recompilerProj)) {
-    git -C $root submodule update --init --recursive
-    if ($LASTEXITCODE -ne 0) { throw 'fetching the RecompOne submodule failed, run: git submodule update --init --recursive' }
+$runtimeProj = Join-Path $root 'external/RecompOne/RecompOne.Runtime/RecompOne.Runtime.csproj'
+foreach ($project in $recompilerProj, $runtimeProj) {
+    if (-not (Test-Path -LiteralPath $project -PathType Leaf)) {
+        throw "Missing bundled project $project. Restore external/RecompOne from this checkout."
+    }
 }
 
 if ($Recompiler -or -not (Test-Path $recompilerDll)) {
@@ -38,9 +54,17 @@ $python = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } els
 & $python -I (Join-Path $root 'tools/apply_patches.py')
 if ($LASTEXITCODE -ne 0) { throw 'applying the patches failed' }
 
+& $python -I (Join-Path $root 'tools/check_surface_equivalence.py') --adapters-only
+if ($LASTEXITCODE -ne 0) { throw 'The PC and Vita rendering adapters diverged.' }
+
 dotnet publish (Join-Path $root 'nfs4.csproj') -c Release -r $Runtime --self-contained true `
     -p:PublishSingleFile=true -p:DebugType=none -p:NoConsole=true @csc -o $out
 if ($LASTEXITCODE -ne 0) { throw 'publish failed' }
+
+& (Join-Path $root 'pc/build_renderer.ps1') -Runtime $Runtime -OutputDir $out -NativeCompiler $NativeCompiler -CheckRules
+if ($Runtime -eq 'win-x64' -and -not $SkipVendorUpscalers) {
+    & (Join-Path $root 'pc/build_upscalers.ps1') -Runtime $Runtime -OutputDir $out -NativeCompiler $NativeCompiler
+}
 
 $outDisc = Join-Path $out 'disc'
 New-Item -ItemType Directory -Force $outDisc | Out-Null
@@ -50,4 +74,5 @@ Get-ChildItem $discDir -File | Where-Object { $_.Extension -in '.cue', '.bin' } 
         Copy-Item $_.FullName $outDisc
     }
 }
+& (Join-Path $root 'pc/launchers.ps1') -Runtime $Runtime -OutputDir $out
 Write-Host "built to $out"

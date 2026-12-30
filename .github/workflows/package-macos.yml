@@ -1,0 +1,45 @@
+name: Package Apple Silicon release
+
+on:
+  workflow_dispatch:
+    inputs:
+      kit_tag:
+        description: 'Release or draft tag containing NFS4-Mac-arm64.zip'
+        required: true
+        type: string
+      kit_sha256:
+        description: 'SHA-256 printed locally by macos/pack_cross.py'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Fetch the precompiled game from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIT_TAG: ${{ inputs.kit_tag }}
+        run: |
+          [[ "$KIT_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+          gh release download "$KIT_TAG" --repo "$GITHUB_REPOSITORY" --pattern NFS4-Mac-arm64.zip
+      - name: Verify kit and build signed application
+        env:
+          EXPECTED: ${{ inputs.kit_sha256 }}
+        run: |
+          [[ "$EXPECTED" =~ ^[a-fA-F0-9]{64}$ ]]
+          printf '%s  NFS4-Mac-arm64.zip\n' "$EXPECTED" | shasum -a 256 -c -
+          unzip -q NFS4-Mac-arm64.zip
+          cd NFS4-Mac-arm64
+          bash Build.command
+          shasum -a 256 build/release/NFS4-osx-arm64.zip
+      - name: Save the package for release review
+        uses: actions/upload-artifact@v7
+        with:
+          path: NFS4-Mac-arm64/build/release/NFS4-osx-arm64.zip
+          archive: false
+          if-no-files-found: error

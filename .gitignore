@@ -9,3 +9,11 @@ build/
 *.cue
 *.bin
 *.chd
+__pycache__/
+*.dpapi
+*.pfx
+*.key
+*.p8
+
+# Local screenshots, test runs and machine-specific reports
+/reports/

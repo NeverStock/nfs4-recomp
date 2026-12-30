@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+        <DebugType>none</DebugType>
+        <DebugSymbols>false</DebugSymbols>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <!-- This port presents the game directly. Keep the boot, media and
+             error dialogs, but leave the host's tool windows out of both builds. -->
+        <Compile Remove="Host\Window\Menu\**\*.cs;Host\Window\Settings\**\*.cs"/>
+        <Compile Remove="Host\Window\DockBuilder.cs;Host\Window\Popups\ModsPopup.cs"/>
+        <Compile Remove="Host\Window\Panels\Debug\*.cs"/>
+        <Compile Include="Host\Window\Panels\Debug\OutputPanel.cs"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <EmbeddedResource Include="Bios\Fonts\font1.raw"/>
+        <EmbeddedResource Include="Bios\Fonts\font2.raw"/>
+        <EmbeddedResource Include="Host\Window\Assets\fa-solid-900.ttf"/>
+        <EmbeddedResource Include="Host\Window\Assets\NotoSans-Regular.ttf"/>
+        <EmbeddedResource Include="Host\Window\Assets\NotoSansCJK-Regular.otf"/>
+        <EmbeddedResource Include="Host\Window\Assets\languages.json"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0"/>
+        <PackageReference Include="NativeFileDialogNET" Version="2.0.2"/>
+        <PackageReference Include="NVorbis" Version="0.10.5"/>
+        <PackageReference Include="Silk.NET" Version="2.23.0"/>
+        <PackageReference Include="Silk.NET.OpenAL.Soft.Native" Version="1.23.1"/>
+        <PackageReference Include="Silk.NET.OpenGL.Extensions.ImGui" Version="2.23.0"/>
+        <PackageReference Include="Silk.NET.SDL" Version="2.23.0"/>
+        <PackageReference Include="StbImageSharp" Version="2.30.15"/>
+    </ItemGroup>
+
+    <Import Project="../../../shared/graphics/managed_rules.targets"
+            Condition="Exists('../../../shared/graphics/managed_rules.targets')"/>
+</Project>

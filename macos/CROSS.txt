@@ -1,0 +1,43 @@
+Need for Speed 4: High Stakes
+Apple Silicon build kit
+
+This kit contains the self-contained arm64 executable, including .NET.
+To finish the build, use an Apple Silicon Mac with macOS 14 or later,
+Command Line Tools and Python 3. Frame generation requires the macOS 26
+SDK or later.
+
+1. Extract the entire archive.
+2. Open Terminal and change to the NFS4-Mac-arm64 folder.
+3. Run the following command.
+
+   bash Build.command
+
+The script verifies the checksums and Metal shaders, builds the renderer
+and LAN libraries, signs the app locally and verifies the signature.
+It then packages the app and verifies it again after extraction.
+
+The app is in build/osx-arm64/. Give players the finished archive at
+build/release/NFS4-osx-arm64.zip. Keep the build kit separate.
+
+First launch
+
+Open the app and select the CUE from your US disc (SLUS-00826). Keep the
+matching BIN beside the CUE. The disc image is separate from this kit.
+Saves and settings live in ~/Library/Application Support/NFS4 High Stakes/.
+
+LAN play
+
+Use the same game version on all devices. Allow local network access and
+open GAME SETUP > LAN GAME. Choose HOST LAN on one device and JOIN LAN on
+the others. Each room supports two to four players. Leave the legacy
+Netplay mod disabled.
+
+Optional LAN test
+
+Close the game and make sure UDP ports 7614 through 7617 are free. From
+the same folder, run this command with arm64 Python 3.
+
+   python3 -I macos/smoke.py --lan
+
+The test covers the LAN menu, races, traffic and Hot Pursuit on a single
+Mac. It runs without a disc image.
