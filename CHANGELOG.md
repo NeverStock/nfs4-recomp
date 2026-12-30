@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- Restore controller vibration in races and in the controller setup preview on all five platforms.
+- Send the game’s motor effects to each assigned desktop controller independently. Stop vibration when the window loses focus, the game stalls or the controller disconnects.
+- Add HD rumble on Switch and support for a paired DualShock 3 or 4 on PS Vita and PlayStation TV.
+
+See the [release notes](packaging/releases/v0.2.2.md) for controller compatibility and downloads.
+
 ## 0.2.1
 
 See the [release notes](packaging/releases/v0.2.1.md) for disc requirements and installation instructions.

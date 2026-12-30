@@ -213,7 +213,7 @@ bool save(const u32* image,const std::string& context,const std::string& descrip
 // frozen frame behind the OS dialogs. The clean RGB snapshot never changes.
 // Pause before the GPU readback, and restore on all error/cancel paths.
 struct ReportAudio {
-    ReportAudio(){report_audio_pause(true);}
+    ReportAudio(){set_rumble({});report_audio_pause(true);}
     ~ReportAudio(){report_audio_pause(false);}
 };
 

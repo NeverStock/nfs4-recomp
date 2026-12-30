@@ -4,6 +4,7 @@
 #include "platform.hpp"
 #include "renderer.hpp"
 #include <cmath>
+#include <cstdlib>
 #ifdef __vita__
 #include <psp2/ctrl.h>
 #elif defined(__SWITCH__)
@@ -17,12 +18,95 @@ static PadSample pads[2];
 void set_pad_sample(unsigned player,PadSample pad){if(player<2)pads[player]=pad;}
 PadSample pad_sample(unsigned player){return player<2?pads[player]:PadSample{};}
 
+#if defined(__vita__) || defined(__SWITCH__)
+namespace {
+Rumble sent{};
+bool connected_for_rumble=false;
+u32 retry_field=0;
+#ifdef __vita__
+bool send_rumble(Rumble value){
+    // Port 0 is the built-in pad. Actuators are only available on a
+    // paired controller (port 1 for the single local player).
+    SceCtrlActuator state{};
+    state.small=value.small;
+    state.large=value.large;
+    return sceCtrlSetActuator(1,&state)>=0;
+}
+#else
+HidVibrationDeviceHandle handles[2]{};
+bool ready=false;
+HidNpadIdType device=HidNpadIdType_No1;
+HidNpadStyleTag style=HidNpadStyleTag_NpadFullKey;
+
+bool send_rumble(Rumble value){
+    if(!ready){
+        if(!value.active())return true;
+        if(R_FAILED(hidInitializeVibrationDevices(handles,2,device,style)))return false;
+        ready=true;
+    }
+    // Both halves reproduce both frequency bands. Never change the
+    // system vibration setting or begin a forced permission session.
+    const HidVibrationValue wave{value.large/255.0f,160.0f,value.small/255.0f,320.0f};
+    const HidVibrationValue pair[]={wave,wave};
+    return R_SUCCEEDED(hidSendVibrationValues(handles,pair,2));
+}
+
+void select_rumble_device(const PadState& pad){
+    const bool handheld=padIsHandheld(&pad);
+    const auto id=handheld?HidNpadIdType_Handheld:HidNpadIdType_No1;
+    const auto styles=padGetStyleSet(&pad);
+    const auto next=handheld?HidNpadStyleTag_NpadHandheld:
+        (styles&HidNpadStyleTag_NpadJoyDual)?HidNpadStyleTag_NpadJoyDual:HidNpadStyleTag_NpadFullKey;
+    const bool present=padIsNpadActive(&pad,id)&&(styles&next)&&
+        appletGetFocusState()==AppletFocusState_InFocus;
+    if(id==device&&style==next&&connected_for_rumble==present)return;
+    set_rumble({});
+    device=id;
+    style=next;
+    ready=false;
+    connected_for_rumble=present;
+    retry_field=0;
+}
+#endif
+}
+void set_rumble(Rumble value){
+    if(!connected_for_rumble)value={};
+    if(value==sent)return;
+    const auto now=vblank_count();
+    if(value.active()&&retry_field&&int32_t(now-retry_field)<0)return;
+    if(send_rumble(value)){
+        sent=value;
+        retry_field=0;
+    }else{
+        // Try to silence the old device before invalidating its handles.
+        if(sent.active())send_rumble({});
+#ifdef __SWITCH__
+        ready=false;
+#endif
+        sent={};
+        retry_field=now+60;
+    }
+}
+#else
+void set_rumble(Rumble){}
+#endif
+
 #ifdef __vita__
 void poll_vita_pad() {
+    static const bool cleanup=std::atexit([]{set_rumble({});})==0;
+    static u32 checked=0;
+    const auto now=vblank_count();
+    if(cleanup&&(!checked||now-checked>=30)){
+        SceCtrlPortInfo info{};
+        connected_for_rumble=sceCtrlGetControllerPortInfo(&info)>=0&&
+            (info.port[1]==SCE_CTRL_TYPE_DS3||info.port[1]==SCE_CTRL_TYPE_DS4);
+        checked=now;
+        if(!connected_for_rumble)set_rumble({});
+    }
     static bool analog=false;
     if(!analog)analog=sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE)>=0;
     SceCtrlData data{};
-    if(sceCtrlPeekBufferPositive(0,&data,1)<=0){pads[0]={};return;}
+    if(sceCtrlPeekBufferPositive(0,&data,1)<=0){pads[0]={};connected_for_rumble=false;set_rumble({});return;}
 #ifdef NFS4_DIRECT_DRAWS
     data.buttons=issues::filter_buttons(data.buttons);
 #endif
@@ -87,6 +171,7 @@ void poll_switch_pad(bool menu){
         return state;
     }();
     padUpdate(&pad);
+    select_rumble_device(pad);
     const bool connected=padIsConnected(&pad);
     u64 buttons=filter_exit(connected?padGetButtons(&pad):0,vblank_count());
     if(!connected){pads[0]={};return;}

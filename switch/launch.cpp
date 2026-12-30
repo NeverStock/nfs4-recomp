@@ -135,8 +135,10 @@ void switch_log(const char* self){
     if(home)__nx_applet_exit_mode=1;
     static AppletHookCookie hook;
     appletHook(&hook,[](AppletHookType event,void*){
-        if(event==AppletHookType_OnFocusState||event==AppletHookType_OnResume)
+        if(event==AppletHookType_OnFocusState||event==AppletHookType_OnResume){
+            set_rumble({});
             ++display_epoch;
+        }
     },nullptr);
     mkdir("sdmc:/switch",0777);
     mkdir("sdmc:/switch/nfs4hs",0777);
@@ -144,6 +146,7 @@ void switch_log(const char* self){
     // Registered before Disc, audio and EGL. Unmap the logger's stack
     // before measuring the applet heap, then publish the exit record.
     can_start_writer=std::atexit([]{
+        set_rumble({});
         appletUnhook(&hook);
         stop_log_writer();
         if(heap_checked)report_heap("exit",check_pages(initial_heap.usable));

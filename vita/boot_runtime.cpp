@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "controls.hpp"
 #ifdef NFS4_INDEPENDENT_SIM
 #include "simulation_loop.hpp"
 #endif
@@ -48,6 +49,7 @@ void Display_EndRace(){
 #ifdef NFS4_INDEPENDENT_SIM
     pipeline::reset();
 #endif
+    reset_rumble();
     Display_RaceActive=false;
     reset_race_scene_frame();
     race_scene_track.clear();

@@ -23,6 +23,7 @@ public static class Display
     }
     public static void EndRace()
     {
+        Sdk.LibPad.ResetMotors();
         RaceActive = false;
         _raceAspect = GpuHle.BaseAspect;
     }

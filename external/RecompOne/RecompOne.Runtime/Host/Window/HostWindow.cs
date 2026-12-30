@@ -115,6 +115,7 @@ public static partial class HostWindow
                 Interp.Interp.VSync = ConfigManager.View.VSync;
                 Interp.Interp.RefreshRate = QueryRefreshRate();
                 Console.WriteLine($"[Host] monitor refresh: {Interp.Interp.RefreshRate} hz");
+                _window.FocusChanged += InputManager.SetFocus;
                 _window.Load += OnLoad;
                 _window.Render += OnRender;
                 _window.Closing += OnClosing;

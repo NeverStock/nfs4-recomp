@@ -7,7 +7,7 @@ Each public version has one tag, `v` followed by the contents of `VERSION`. Targ
 Run PowerShell 7 from the checkout. Commit changes to the bundled recompiler and runtime in `external/RecompOne/` alongside the game code in this repository. Keep the [RecompOne license](../external/RecompOne/LICENSE) with the sources. A regular checkout includes the matching menu, renderer and shutdown changes.
 
 ```powershell
-./tools/release.ps1 -Action Prepare -ReleaseVersion 0.2.1
+./tools/release.ps1 -Action Prepare -ReleaseVersion 0.2.2
 ```
 
 Use the actual next version. For a rebuild of the current `VERSION`, omit `-ReleaseVersion`. Prepare writes the public C++ header from the same number. The .NET assembly, Switch NACP, Apple bundle and native game menus all use this version. Vita's APP_VER field is four digits, so 0.2.0 is stored as 00.20. The embedded release identifier remains 0.2.0. The current mapping supports two digits for major and one each for minor and patch. Extend the mapping and its test together before exceeding these limits.

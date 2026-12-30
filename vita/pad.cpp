@@ -29,6 +29,12 @@ unsigned direct_frame_number();
 #endif
 static u32 ports[2]{};
 static bool active=false;
+static bool analog_mode=false;
+static MotorBuffer motors;
+void reset_rumble(){
+    motors={};
+    set_rumble({});
+}
 
 static int test_track=-1;
 #ifdef __vita__
@@ -178,6 +184,7 @@ void observe_pause_selection(Memory& m,u32 gp,u32 result){
 }
 void observe_pause_view(u32 view){
     pause_active=true;
+    set_rumble({});
     if(!contact_capture_enabled())return;
     if(++pause_count==1||pause_count%30==0)
         log_line("Pause view %u draw %u scene %u",view,pause_count,graphics_scene_number());
@@ -993,25 +1000,41 @@ void refresh_pad(Memory& m) {
         set_pad_sample(0,pad);
     }
     if (!active) return;
+    set_rumble(pause_active?Rumble{}:motors.read(m));
     for (unsigned i=0; i<2; ++i) {
         const u32 p=ports[i];
         if (!p) continue;
         const auto pad=pad_sample(i);
         if(!i)sample_pause_input(pad.buttons);
         m.WriteU8(p,i?0xff:0);
-        m.WriteU8(p+1,i?0xff:0x41);
+        m.WriteU8(p+1,i?0xff:(analog_mode?0x73:0x41));
         m.WriteU16(p+2,pad.buttons);
         m.WriteU8(p+4,pad.rx); m.WriteU8(p+5,pad.ry);
         m.WriteU8(p+6,pad.lx); m.WriteU8(p+7,pad.ly);
     }
 }
-void LibPad_PadInitDirect(Cpu& c,Memory&){ports[0]=c.A0; ports[1]=c.A1; c.V0=0;}
+void LibPad_PadInitDirect(Cpu& c,Memory&){reset_rumble();analog_mode=false;ports[0]=c.A0; ports[1]=c.A1; c.V0=0;}
 void LibPad_PadStartCom(Cpu& c,Memory& m){active=true; refresh_pad(m); c.V0=0;}
-void LibPad_PadStopCom(Cpu& c,Memory&){active=false; c.V0=0;}
+void LibPad_PadStopCom(Cpu& c,Memory&){active=false; reset_rumble(); c.V0=0;}
 void LibPad_PadGetState(Cpu& c,Memory&){c.V0=(c.A0&0x10)?0:6;}
 void LibPad_PadInfoAct(Cpu& c,Memory&){c.V0=static_cast<int32_t>(c.A2)<0?2:1;}
-void LibPad_PadInfoMode(Cpu& c,Memory&){c.V0=0;}
-void LibPad_PadSetMainMode(Cpu& c,Memory&){c.V0=0;}
-void LibPad_PadSetAct(Cpu& c,Memory&){c.V0=(c.A0&0x10)||(c.A1&&c.A2>0);}
-void LibPad_PadSetActAlign(Cpu& c,Memory&){c.V0=(c.A0&0x10)||(c.A1&&c.A2>=2);}
+void LibPad_PadInfoMode(Cpu& c,Memory&){
+    // SetPads requests the number of modes, then their controller IDs.
+    c.V0=0;
+    if(c.A0||c.A1!=4)return;
+    if(c.A2==~0u)c.V0=2;
+    else if(c.A2<2)c.V0=c.A2?7:4;
+}
+void LibPad_PadSetMainMode(Cpu& c,Memory&){
+    c.V0=c.A0==0&&c.A1<2;
+    if(c.V0)analog_mode=c.A1==1;
+}
+void LibPad_PadSetAct(Cpu& c,Memory&){
+    c.V0=c.A0==0&&motors.bind(c.A1,c.A2);
+    if(!c.A0)set_rumble({});
+}
+void LibPad_PadSetActAlign(Cpu& c,Memory& m){
+    c.V0=c.A0==0&&motors.align(m,c.A1);
+    if(!c.A0)set_rumble({});
+}
 }

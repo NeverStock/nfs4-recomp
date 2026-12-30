@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NuGetAudit>false</NuGetAudit>
+    <RuntimeDir>../../external/RecompOne/RecompOne.Runtime</RuntimeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RuntimeDir)/RecompOne.Runtime.csproj" />
+  </ItemGroup>
+</Project>

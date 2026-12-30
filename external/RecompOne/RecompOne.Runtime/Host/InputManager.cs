@@ -94,6 +94,8 @@ internal static unsafe class InputManager
         PollGamepadEvents();
         PollKeyboard();
         PollGamepads();
+        PumpRumble(0, _pad0);
+        PumpRumble(1, _pad1);
         Controller.Connected2 = _pad1 != null || HasAnyKey(ConfigManager.Game.Keys2);
     }
 
@@ -172,6 +174,7 @@ internal static unsafe class InputManager
 
     private static void CloseControllers()
     {
+        StopRumble();
         if (_pad0 != null)
         {
             _sdl?.GameControllerClose(_pad0);
@@ -443,13 +446,53 @@ internal static unsafe class InputManager
         return (byte)((axis - short.MinValue) >> 8);
     }
 
-    public static void SetRumble(byte large, byte small)
+    // The game and SDL can run on separate threads. Only the input thread
+    // owns the controller handles, including during removal and reassignment.
+    private static readonly long[] RumbleRequest = new long[2];
+    private static readonly int[] RumbleSent = new int[2];
+    private static readonly long[] RumbleNext = new long[2];
+    private static readonly bool TraceRumble = Environment.GetEnvironmentVariable("NFS4_RUMBLE_TRACE") == "1";
+    private static bool _focused = true;
+
+    public static void SetRumble(int port, byte large, bool small)
     {
-        if (_sdl == null || _pad0 == null) return;
-        var lo = (ushort)(large * 257);
-        var hi = small != 0 ? (ushort)65535 : (ushort)0;
-        var duration = large == 0 && small == 0 ? 0u : 500u;
-        _sdl.GameControllerRumble(_pad0, lo, hi, duration);
+        int motors = large | (small ? 256 : 0);
+        long request = motors == 0 ? 0 : (Environment.TickCount64 << 9) | (uint)motors;
+        Volatile.Write(ref RumbleRequest[port], request);
+    }
+
+    public static void SetFocus(bool focused)
+    {
+        _focused = focused;
+        if (!focused) StopRumble();
+    }
+
+    private static void StopRumble()
+    {
+        SetRumble(0, 0, false);
+        SetRumble(1, 0, false);
+        PumpRumble(0, _pad0);
+        PumpRumble(1, _pad1);
+        Array.Clear(RumbleSent);
+        Array.Clear(RumbleNext);
+    }
+
+    private static void PumpRumble(int port, GameController* pad)
+    {
+        if (_sdl == null || pad == null) return;
+        long request = Volatile.Read(ref RumbleRequest[port]);
+        long now = Environment.TickCount64;
+        // A stalled game must not sustain an old effect. Refresh a held
+        // command before SDL expires it, and send changes immediately.
+        int motors = _focused && now - (request >> 9) < 200 ? (int)(request & 511) : 0;
+        if (motors == RumbleSent[port] && (motors == 0 || now < RumbleNext[port])) return;
+        if (motors != 0 && RumbleSent[port] == 0 && now < RumbleNext[port]) return;
+        ushort low = (ushort)((motors & 255) * 257);
+        ushort high = (motors & 256) != 0 ? ushort.MaxValue : (ushort)0;
+        int result = _sdl.GameControllerRumble(pad, low, high, motors == 0 ? 0u : 200u);
+        if (TraceRumble) Console.WriteLine($"[Rumble] P{port+1} low={low} high={high} SDL={result}");
+        RumbleSent[port] = result == 0 ? motors : 0;
+        RumbleNext[port] = result != 0 ? now + 1000 : motors == 0 ? 0 : now + 90;
     }
 
     private static void OnKeyDown(IKeyboard kb, Key key, int _)

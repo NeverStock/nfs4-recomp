@@ -38,6 +38,14 @@ Open **Game Setup → Updates**. Toggle **Auto On** or **Auto Off** to control a
 
 For maintainers, see [release preparation and update signing](packaging/RELEASE.md).
 
+## Controller vibration
+
+The game sends its original effects to compatible controllers during races and in the controller setup preview.
+
+- Windows, Linux and macOS use SDL rumble for each assigned gamepad.
+- Nintendo Switch uses both Joy-Con in handheld or paired mode, or a Pro Controller. Enable controller vibration in System Settings.
+- PS Vita and PlayStation TV use the first paired DualShock 3 or DualShock 4. The handheld's built-in controls have no vibration motors.
+
 ## Race graphics
 
 Open **Game Options → Display → Race Graphics**. Use Left and Right to change a setting. The game saves preferences to `interface.ini` on desktop and `graphics.cfg` on consoles.

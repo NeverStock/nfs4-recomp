@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime.hpp"
+#include "rumble.hpp"
 
 namespace nfs4vita {
 struct PadSample {
@@ -7,6 +8,8 @@ struct PadSample {
     u16 buttons=0xffff; // Active-low DualShock buttons, in PS1 serial order.
 };
 void poll_vita_pad();
+void set_rumble(Rumble value);
+void reset_rumble();
 #ifdef __SWITCH__
 void poll_switch_pad(bool menu);
 bool switch_exit_requested();
