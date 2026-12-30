@@ -87,7 +87,9 @@ def portable(source, rid):
     files["Start Here.txt"] = (
         "Need for Speed 4 - High Stakes\n\n"
         "Extract the entire ZIP into a new folder. " + install + "\n\n"
-        "Select your US disc image (SLUS-00826) on first launch. Keep the CUE and BIN together. "
+        "Select your US disc image (SLUS-00826) on first launch. Keep the CUE and BIN together, "
+        "or select a lossless CHD. The game checks the disc before starting. "
+        "Expected BIN size: 733,165,440 bytes. SHA-1: 72E5FC9254903797A08D56BABBEF689E30514FB8. "
         "The disc is not included.\n\n"
         "Keep this folder writable for saves, settings and updates. "
         "Use the in-game updater for future versions.\n"

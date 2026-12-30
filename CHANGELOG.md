@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+See the [release notes](packaging/releases/v0.2.1.md) for disc requirements and installation instructions.
+
+- Check disc compatibility before boot on all five platforms. Desktop builds can retry with another CUE or CHD without replacing the last working path. Console releases show progress while verifying a new BIN.
+- Validate the source disc before generating game code in the desktop build scripts.
+
 ## 0.2.0
 
 - The [release notes](packaging/releases/v0.2.0.md) cover installation and updates on Windows, Linux, macOS, PS Vita and Nintendo Switch.

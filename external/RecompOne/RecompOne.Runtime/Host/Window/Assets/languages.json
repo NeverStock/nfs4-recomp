@@ -1251,12 +1251,15 @@
       "fr-FR": "Chargement des mods"
     },
     "disc.title": {
-      "en": "Disc image not found",
+      "en": "Game disc",
       "pt-BR": "Imagem do disco não encontrada",
       "es-419": "Imagen del disco no encontrada",
       "ja-JP": "ディスクイメージが見つかりません",
       "zh-CN": "未读取到碟片镜像",
       "fr-FR": "Image disque non trouvée"
+    },
+    "disc.checking": {
+      "en": "Checking disc compatibility…"
     },
     "disc.description": {
       "en": "Please provide the path to the game's disc file.",

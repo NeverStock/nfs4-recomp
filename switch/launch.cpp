@@ -162,13 +162,13 @@ void switch_log(const char* self){
     switch_log_flush();
 }
 
-void switch_disc_error(){
+void switch_disc_error(const char* reason){
     consoleInit(nullptr);
     std::printf("\n  Need for Speed 4: High Stakes\n\n"
-                "  The US disc image (SLUS-00826) is missing or unreadable.\n"
-                "  Copy your original 2352-byte-sector BIN file to\n"
+                "  %s\n"
+                "  Copy your original US BIN (SLUS-00826, 733,165,440 bytes) to\n"
                 "  sdmc:/switch/nfs4hs/disc.bin\n\n"
-                "  Press A or Plus to return.\n");
+                "  Press A or Plus to return.\n",reason);
     padConfigureInput(1,HidNpadStyleSet_NpadFullCtrl);
     PadState pad{};
     padInitializeDefault(&pad);

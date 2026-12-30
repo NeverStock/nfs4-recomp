@@ -12,22 +12,58 @@ public sealed class DiscPickerPopup : Popup
 
     private string _path = "";
     private string _error = "";
+    private Task<string?>? _check;
+    internal bool Accepted { get; private set; }
+
+    internal void BeginStartup(string? candidate)
+    {
+        Open();
+        _path = candidate ?? "";
+        if (!string.IsNullOrWhiteSpace(_path)) Confirm();
+    }
 
     protected override void OnOpened()
     {
+        Accepted = false;
+        _check = null;
         _path = ConfigManager.Game.CdPath ?? "";
         _error = "";
     }
 
+    protected internal override void Update()
+    {
+        if (!IsOpen || _check is not { IsCompleted: true }) return;
+        var problem = _check.Result;
+        _check = null;
+        if (problem != null)
+        {
+            _error = problem;
+            Console.Error.WriteLine($"[Disc] {problem}");
+            return;
+        }
+        if (ConfigManager.Game.CdPath != _path)
+        {
+            ConfigManager.Game.CdPath = _path;
+            ConfigManager.SaveGame();
+        }
+        Accepted = true;
+        Close();
+    }
+
     protected override void DrawContent()
     {
-        ImGui.TextWrapped(Localization.T("disc.description"));
+        if (_check != null)
+        {
+            ImGui.TextWrapped(Localization.T("disc.checking"));
+            return;
+        }
+        ImGui.TextWrapped(Runtime.DiscPrompt ?? Localization.T("disc.description"));
         ImGui.Spacing();
 
         var browse = 90f;
         var spacing = ImGui.GetStyle().ItemSpacing.X;
         ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - browse - spacing);
-        ImGui.InputText("##disc-path", ref _path, 1024);
+        if (ImGui.InputText("##disc-path", ref _path, 1024)) _error = "";
         ImGui.SameLine();
         if (ImGui.Button(Localization.T("common.browse"), new Vector2(browse, 0f))) Browse();
 
@@ -77,17 +113,11 @@ public sealed class DiscPickerPopup : Popup
         if (!File.Exists(path))
         {
             _error = Localization.T("disc.error.not_found");
+            Console.Error.WriteLine($"[Disc] {_error}");
             return;
         }
 
-        if (Runtime.ValidateDisc(path) is { } problem)
-        {
-            _error = problem;
-            return;
-        }
-
-        ConfigManager.Game.CdPath = path;
-        ConfigManager.SaveGame();
-        Close();
+        _path = path;
+        _check = Task.Run(() => Runtime.ValidateDisc(path));
     }
 }

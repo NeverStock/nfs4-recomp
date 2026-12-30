@@ -20,6 +20,7 @@
 
     <ItemGroup>
         <EmbeddedResource Include="icon.ico" LogicalName="icon.ico"/>
+        <EmbeddedResource Include=".recomp.json" LogicalName="disc-reference"/>
         <EmbeddedResource Include="shared/update/release.hpp" LogicalName="update-key"/>
     </ItemGroup>
 

@@ -53,6 +53,8 @@ of the two game memory cards.
 3. Start **Need for Speed 4: High Stakes** from the homebrew menu in application mode.
    Keep the SD card inserted during play.
 
+The game verifies the [US disc image](../README.md#disc-compatibility) before boot. Wait for the first check to finish. To recheck an unchanged file, remove `/switch/nfs4hs/disc.bin.verified`.
+
 ## Software updates
 
 Open **Game Setup → Updates** and select the **AUTO ON** or **AUTO OFF**

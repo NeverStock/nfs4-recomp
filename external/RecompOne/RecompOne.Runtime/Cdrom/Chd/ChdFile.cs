@@ -62,6 +62,12 @@ public sealed class ChdFile : IDisposable
             stream.ReadExactly(raw, 0, ChdHeader.V5Length);
 
             var header = ChdHeader.ReadV5(raw);
+            // Validate CD geometry before allocating the map and hunk cache.
+            if (header.UnitBytes != ChdCodecSet.FrameSize || header.HunkBytes == 0 ||
+                header.HunkBytes % header.UnitBytes != 0 || header.HunkBytes > 4 * 1024 * 1024 ||
+                header.LogicalBytes == 0 || header.LogicalBytes > 1024UL * 1024 * 1024 ||
+                header.MapOffset >= (ulong)stream.Length)
+                throw new InvalidDataException("Invalid CD image geometry.");
             var map = ChdMap.Read(stream, header);
             var chd = new ChdFile(stream, header, map);
             chd.ReadMetadata();
@@ -111,6 +117,12 @@ public sealed class ChdFile : IDisposable
         }
 
         var entry = _map[index];
+        for (int hops = 0; entry.Compression == ChdCompression.Self; ++hops)
+        {
+            if (entry.Offset >= (ulong)_map.Length || hops >= _map.Length)
+                throw new InvalidDataException("Invalid CHD hunk reference.");
+            entry = _map[(int)entry.Offset];
+        }
         switch (entry.Compression)
         {
             case ChdCompression.Type0:
@@ -127,12 +139,6 @@ public sealed class ChdFile : IDisposable
             {
                 _stream.Seek((long)entry.Offset, SeekOrigin.Begin);
                 _stream.ReadExactly(dest, 0, dest.Length);
-                break;
-            }
-
-            case ChdCompression.Self:
-            {
-                DecodeHunk((int)entry.Offset, dest);
                 break;
             }
 
@@ -154,9 +160,11 @@ public sealed class ChdFile : IDisposable
     {
         var offset = _header.MetaOffset;
         var head = new byte[MetadataHeaderSize];
+        var seen = new HashSet<ulong>();
 
         while (offset != 0 && offset < (ulong)_stream.Length)
         {
+            if (!seen.Add(offset)) throw new InvalidDataException("Repeated CHD metadata record.");
             _stream.Seek((long)offset, SeekOrigin.Begin);
             _stream.ReadExactly(head, 0, MetadataHeaderSize);
 

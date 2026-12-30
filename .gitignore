@@ -9,6 +9,8 @@ build/
 *.cue
 *.bin
 *.chd
+disc-chd.verified
+disc.bin.verified
 __pycache__/
 *.dpapi
 *.pfx

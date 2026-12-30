@@ -7,12 +7,25 @@
 #define NFS4_UPDATE_IMPLEMENTATION
 #include "../shared/update/update.hpp"
 #pragma pop_macro("SHA256_BLOCK_SIZE")
+#include "../shared/disc_check.hpp"
 
 #include "update_state.hpp"
 
 namespace nfs4vita {
 void switch_log_line(const char*);
 bool switch_socket_init();
+const char* switch_check_disc(const char* path) {
+    bool showing=false;
+    auto* problem=nfs4_disc::check(path,[&](unsigned progress) {
+        if (!appletMainLoop()) return false;
+        if (!showing) { consoleInit(nullptr); showing=true; }
+        std::printf("\x1b[2;3HChecking US disc (SLUS-00826) ... %u%%",progress);
+        consoleUpdate(nullptr);
+        return true;
+    });
+    if (showing) consoleExit(nullptr);
+    return problem;
+}
 }
 
 namespace nfs4_update_ui {

@@ -38,6 +38,9 @@ internal static class ChdMap
         int selfBits = head[13];
         int parentBits = head[14];
 
+        if (mapBytes > stream.Length - stream.Position || mapBytes > 16 * 1024 * 1024 ||
+            lengthBits > 32 || selfBits > 32 || parentBits > 32)
+            throw new InvalidDataException("Invalid CHD map.");
         var compressed = new byte[mapBytes];
         stream.Seek((long)header.MapOffset + 16, SeekOrigin.Begin);
         stream.ReadExactly(compressed);
@@ -96,6 +99,8 @@ internal static class ChdMap
                 case ChdCompression.Type2:
                 case ChdCompression.Type3:
                     length = reader.Read(lengthBits);
+                    if (length > header.HunkBytes || current + length > (ulong)stream.Length)
+                        throw new InvalidDataException("Invalid compressed CHD hunk size.");
                     current += length;
                     crc = (ushort)reader.Read(16);
                     break;

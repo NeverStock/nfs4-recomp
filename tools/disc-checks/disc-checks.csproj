@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>annotations</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+    <Cdrom>../../external/RecompOne/RecompOne.Runtime/Cdrom</Cdrom>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(Cdrom)/Disc/*.cs;$(Cdrom)/Chd/*.cs;../../patches/DiscCompatibility.cs" />
+    <EmbeddedResource Include="../../.recomp.json" LogicalName="disc-reference" />
+  </ItemGroup>
+</Project>

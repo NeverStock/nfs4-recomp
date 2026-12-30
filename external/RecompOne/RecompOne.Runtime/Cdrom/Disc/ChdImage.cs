@@ -29,7 +29,9 @@ public sealed class ChdImage : IDiscImage
 
     public static ChdImage Open(string path)
     {
-        return new ChdImage(ChdFile.Open(path));
+        var chd = ChdFile.Open(path);
+        try { return new ChdImage(chd); }
+        catch { chd.Dispose(); throw; }
     }
 
     public string Format => "chd";
@@ -75,8 +77,13 @@ public sealed class ChdImage : IDiscImage
     
     public byte[] ReadRawSector(int lba)
     {
-        var buf = new byte[SectorData];
-        if (lba < 0) return buf;
+        return RawSectorSpan(lba).ToArray();
+    }
+
+    // The span refers to the hunk cache. Consume it before reading another sector.
+    public ReadOnlySpan<byte> RawSectorSpan(int lba)
+    {
+        if (lba < 0) return new byte[SectorData];
         
         foreach (var t in _tracks)
         {
@@ -86,11 +93,10 @@ public sealed class ChdImage : IDiscImage
             var hunk = frame / _framesPerHunk;
             var indexInHunk = frame % _framesPerHunk;
             var hunkData = _chd.ReadHunk(hunk);
-            Array.Copy(hunkData, indexInHunk * FrameSize, buf, 0, SectorData);
-            return buf;
+            return hunkData.AsSpan(indexInHunk * FrameSize, SectorData);
         }
         
-        return buf;
+        return new byte[SectorData];
     }
     
     public byte[] ReadSectorData(int lba, int size)

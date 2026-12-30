@@ -44,6 +44,9 @@ if ($Recompiler -or -not (Test-Path $recompilerDll)) {
 
 $discDir = Join-Path $root 'disc'
 $cue = @(Get-ChildItem $discDir -Filter *.cue -File)
+if ($cue.Count -ne 1) { throw 'Place one US SLUS-00826 CUE and its BIN in disc/.' }
+dotnet run --project (Join-Path $root 'tools/disc-checks') -c Release @csc -- $cue[0].FullName
+if ($LASTEXITCODE -ne 0) { throw 'Incompatible game disc. Recompilation stopped.' }
 
 Push-Location (Join-Path $root 'config')
 try { dotnet $recompilerDll nfs4.json -disc $cue[0].FullName | Where-Object { $_ -notmatch '^\[Unknown\]' } }

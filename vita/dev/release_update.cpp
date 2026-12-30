@@ -1,12 +1,14 @@
 // Only a verified local slot is selected at startup. The stock game menu
 // initiates all network operations and owns all update prompts.
 #include "release_slot.hpp"
+#include "../../shared/disc_check.hpp"
 #include "release_ui.hpp"
 #include <atomic>
 #include <psp2/appmgr.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
 #include <psp2/sysmodule.h>
@@ -191,14 +193,23 @@ void startup() {
         recovery_session=true;
     }
 }
-void disc_help() {
+const char* check_disc(const char* path) {
     Screen screen;
-    if(!screen.title("Set up your game disc"))return;
+    return nfs4_disc::check(path, [&](unsigned progress) {
+        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+        if (screen.title("Checking US disc (SLUS-00826)"))
+            psvDebugScreenPrintf("    %u%% complete\n\n    Keep the memory card inserted.\n",progress);
+        return true;
+    });
+}
+void disc_help(const char* reason) {
+    Screen screen;
+    if(!screen.title(reason))return;
     psvDebugScreenPuts("    Copy your US High Stakes BIN (SLUS-00826)\n"
         "    to this folder using VitaShell:\n\n"
         "        ux0:data/nfs4hs/\n\n"
         "    Name the file disc.bin, then reopen the game.\n"
-        "    The CUE file is not needed.\n\n"
+        "    Expected size: 733,165,440 bytes.\n\n"
 
         "    [O] Close\n");
     screen.choose(SCE_CTRL_CIRCLE);

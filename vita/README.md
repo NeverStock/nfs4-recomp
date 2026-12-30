@@ -6,6 +6,8 @@
 2. Open **High Stakes** once to create `ux0:data/nfs4hs/`. Copy your own US PlayStation disc image (SLUS-00826, raw BIN) into that folder as `disc.bin`. The game files are separate from the installer.
 3. Reopen the game. Settings, memory cards and reports stay under `ux0:data/nfs4hs/`.
 
+The release checks your [US disc image](../README.md#disc-compatibility) before boot. Keep the memory card inserted until the check completes. A split image must include every part in order. To recheck an unchanged file, remove `ux0:data/nfs4hs/disc.bin.verified`.
+
 VitaShell may report extended permissions for the separate offline installer.
 The game uses a safe SELF. After confirmation, the installer writes only the
 inactive update slot for this title. If your system disallows that helper,

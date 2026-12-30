@@ -22,7 +22,15 @@ The game widens the camera for widescreen displays, uses PGXP by default to stea
 | PS Vita | `NFS4-Vita.vpk` | Install with VitaShell and launch once. Copy your BIN to `ux0:data/nfs4hs/disc.bin`. See [installation and recovery](vita/README.md#install-the-release). |
 | Nintendo Switch | `NFS4-Switch.zip` | Extract to the SD card root. Copy your BIN to `/switch/nfs4hs/disc.bin` and start the game in application mode. See [Switch installation](switch/README.md#install). |
 
-On desktop, select the CUE file on first launch. Keep the matching BIN in the same folder. You can also supply a CHD image.
+On desktop, select the CUE file on first launch. Keep the matching BIN in the same folder. You can also use a lossless CHD v5 made from the same disc.
+
+### Disc compatibility
+
+Use an unmodified US PlayStation disc (SLUS-00826). The raw BIN has one MODE2/2352 data track, exactly **733,165,440 bytes** and SHA-1 `72E5FC9254903797A08D56BABBEF689E30514FB8`. This checksum applies to the BIN, even if you play from a CHD.
+
+The game checks the image locally before starting. On desktop, the check covers the BIN named by the CUE or the raw sectors decoded from the CHD. The game remembers a successful CHD check by the checksum of the compressed file. If the check fails, correct the file names or select another image. The previous working path stays in your settings.
+
+On PS Vita and Switch, leave the memory card inserted during the first check. The game checks the full BIN again if its size or timestamps change. To force a fresh check, remove `disc.bin.verified` beside the image.
 
 ### Updates
 
@@ -109,8 +117,9 @@ The menu shows connection status in its own rows. **Network Error** means the ga
 - On Linux, install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux)
   (`pwsh`), since the build script is a PowerShell script
 
-The build uses the US BIN image with SHA-1 `72E5FC9254903797A08D56BABBEF689E30514FB8`.
+The desktop build scripts check the [US disc image](#disc-compatibility) before generating game code.
 To check your image, run `Get-FileHash -Algorithm SHA1 disc\*.bin` in PowerShell or `sha1sum disc/*.bin` on Linux.
+To run the same check as the desktop game, use `dotnet run --project tools/disc-checks -c Release -- "disc/game.cue"` with your own path. To test both readers, run `python3 tools/check_disc_compatibility.py "disc/game.bin"` with a C++17 compiler and at least 1 GB of temporary storage.
 
 ## Building
 

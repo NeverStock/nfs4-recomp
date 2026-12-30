@@ -37,6 +37,8 @@ public static class Runtime
     public static string CdPath => Config.ConfigManager.Game.CdPath;
 
     public static Func<string, string?>? DiscValidator;
+    public static string? StartupDiscPath;
+    public static string? DiscPrompt;
 
     public static string? ValidateDisc(string path)
     {

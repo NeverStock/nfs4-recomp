@@ -414,21 +414,33 @@ public static partial class HostWindow
         PopupManager.Open<DiscPickerPopup>();
     }
 
-    public static void WaitForValidDisc() // wait for disc path to be valid before running it!!
+    public static void WaitForValidDisc()
     {
-        if (_headless || _window == null) return;
+        var path = Runtime.StartupDiscPath ?? ConfigManager.Game.CdPath;
+        Runtime.StartupDiscPath = null;
+        if (_headless || _window == null)
+        {
+            if (Runtime.ValidateDisc(path) is { } error)
+            {
+                Console.Error.WriteLine($"[Disc] {error}");
+                Environment.Exit(2);
+            }
+            ConfigManager.Game.CdPath = path;
+            return;
+        }
 
         while (StartupNoticePopup.NeedsAck)
             HandOverFrame();
 
-        while (true)
-        {
-            var path = ConfigManager.Game.CdPath;
-            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path) && Runtime.ValidateDisc(path) == null)
-                return;
+        // The picker validates each candidate once, even when decoding takes
+        // thousands of frames. Never poll a 700 MiB image in the render loop.
+        var picker = PopupManager.Get<DiscPickerPopup>()!;
+        GpuJobs.Run(() => picker.BeginStartup(path));
+        while (picker.IsOpen) HandOverFrame();
+        if (picker.Accepted) return;
 
-            HandOverFrame();
-        }
+        Runtime.Shutdown();
+        Environment.Exit(0);
     }
     
     private static void HandOverFrame()
@@ -493,10 +505,6 @@ public static partial class HostWindow
         PopupManager.Register(new CrashPopup());
         PopupManager.Register(new StartupNoticePopup());
         PopupManager.Register(new DiscPickerPopup());
-
-        var cdPath = ConfigManager.Game.CdPath;
-        if (string.IsNullOrWhiteSpace(cdPath) || !File.Exists(cdPath) || Runtime.ValidateDisc(cdPath) != null)
-            PopupManager.Open<DiscPickerPopup>();
     }
 
     private static void ConfigureImGui()

@@ -34,6 +34,7 @@ elif [[ $# -eq 0 || ( $# -eq 1 && "${1:-}" == --use-generated ) ]]; then
         shopt -s nullglob nocaseglob
         cue=("$root"/disc/*.cue)
         [[ ${#cue[@]} == 1 ]] || { echo "Place one US SLUS-00826 CUE and its BIN in disc/." >&2; exit 1; }
+        dotnet run --project tools/disc-checks -c Release -- "${cue[0]}"
         dotnet build "$runtime/RecompOne.Recompiler.csproj" -c Release
         ( cd config && dotnet "$root/$runtime/bin/Release/net10.0/recompone.dll" nfs4.json -disc "${cue[0]}" )
         python3 -I tools/apply_patches.py

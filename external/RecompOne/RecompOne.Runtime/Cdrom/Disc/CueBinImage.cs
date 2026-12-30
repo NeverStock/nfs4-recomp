@@ -29,6 +29,8 @@ public sealed class CueBinImage : IDiscImage
     }
 
     public string Format => "cue/bin";
+    public string DataFilePath => DataTrack().BinPath;
+    public string DataTrackMode => DataTrack().Mode;
 
     public int FirstTrack => _tracks.Count > 0 ? _tracks.Min(t => t.Number) : 1;
 

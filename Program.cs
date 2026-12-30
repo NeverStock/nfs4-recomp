@@ -83,28 +83,16 @@ GraphicsMenu.Register();
 GameUpdates.Register();
 var game = RecompOne.Runtime.Config.ConfigManager.Game;
 
-if (OperatingSystem.IsMacOS() && options.DiscPath != null)
+// Only the path accepted by the picker may reach the generated entry point.
+var candidate = options.DiscPath;
+if (candidate == null && (string.IsNullOrWhiteSpace(game.CdPath) || !File.Exists(game.CdPath)))
 {
-    if (!File.Exists(options.DiscPath))
-    {
-        Console.Error.WriteLine($"Disc not found: {options.DiscPath}");
-        Environment.ExitCode = 2;
-        return;
-    }
-    game.CdPath = options.DiscPath;
-    RecompOne.Runtime.Config.ConfigManager.SaveGame();
+    candidate = FindDisc(Path.Combine(AppContext.BaseDirectory, "disc"));
+    if (OperatingSystem.IsMacOS()) candidate ??= FindDisc(Path.GetFullPath("disc"));
 }
-
-if (string.IsNullOrWhiteSpace(game.CdPath) || !File.Exists(game.CdPath))
-{
-    var disc = FindDisc(Path.Combine(AppContext.BaseDirectory, "disc"));
-    if (OperatingSystem.IsMacOS()) disc ??= FindDisc(Path.GetFullPath("disc"));
-    if (disc != null)
-    {
-        game.CdPath = disc;
-        RecompOne.Runtime.Config.ConfigManager.SaveGame();
-    }
-}
+RecompOne.Runtime.Runtime.StartupDiscPath = candidate;
+RecompOne.Runtime.Runtime.DiscValidator = DiscCompatibility.Validate;
+RecompOne.Runtime.Runtime.DiscPrompt = DiscCompatibility.Prompt;
 
 using (var icon = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("icon.ico"))
 {
@@ -127,7 +115,7 @@ RecompOne.Runtime.Runtime.Run(() =>
 {
     try
     {
-        Recompiled.Entry.Run(m, options.DiscPath, "Need for Speed 4: High Stakes");
+        Recompiled.Entry.Run(m, null, "Need for Speed 4: High Stakes");
     }
     catch (DesktopRace.MissingTrackFile error)
     {
@@ -147,7 +135,7 @@ static string FindDisc(string dir)
     if (!Directory.Exists(dir)) return null;
     foreach (var pattern in new[] { "*.chd", "*.cue" })
     {
-        var found = Directory.GetFiles(dir, pattern);
+        var found = Directory.GetFiles(dir, pattern, new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive });
         if (found.Length > 0) return found.Length == 1 ? found[0] : null;
     }
 

@@ -32,7 +32,7 @@
 #include "debugScreen.h"
 #if defined(NFS4_VITA_RELEASE)
 #include "../../shared/update/menu.hpp"
-namespace vita_update { void startup(); void disc_help(); }
+namespace vita_update { void startup(); const char* check_disc(const char*); void disc_help(const char*); }
 namespace nfs4_update_ui { unsigned query(int action,char* version); }
 #endif
 extern "C" { unsigned int _newlib_heap_size_user=64*1024*1024; unsigned int sceLibcHeapSize=16*1024*1024; }
@@ -47,7 +47,8 @@ void switch_log(const char* self);
 bool switch_register_workers();
 void switch_log_line(const char*);
 void switch_log_flush();
-void switch_disc_error();
+const char* switch_check_disc(const char*);
+void switch_disc_error(const char*);
 void switch_poll();
 void switch_wait();
 u32 switch_fields();
@@ -1226,10 +1227,12 @@ int main(int argc,char **argv){
     const char *image="sdmc:/switch/nfs4hs/disc.bin";
     static Disc disc;
     DiscFile boot{};
-    if(!disc.open(image)||!disc.find("SLUS_008.26",boot)){
-        log_line("Missing US disc at %s",image);
+    const char* problem=switch_check_disc(image);
+    if(problem||!disc.open(image)||!disc.find("SLUS_008.26",boot)){
+        if(!problem)problem="Cannot read the US boot file.";
+        log_line("%s %s",problem,image);
         switch_log_flush();
-        switch_disc_error();
+        switch_disc_error(problem);
         return 2;
     }
 #elif defined(__vita__)
@@ -1248,9 +1251,11 @@ int main(int argc,char **argv){
 #ifdef NFS4_VITA_RELEASE
     static Disc disc;
     DiscFile boot{};
-    if(!disc.open(image)||!disc.find("SLUS_008.26",boot)){
-        log_line("Missing US disc at %s",image);
-        vita_update::disc_help();
+    const char* problem=vita_update::check_disc(image);
+    if(problem||!disc.open(image)||!disc.find("SLUS_008.26",boot)){
+        if(!problem)problem="Cannot read the US boot file.";
+        log_line("%s %s",problem,image);
+        vita_update::disc_help(problem);
         return 2;
     }
 #endif
