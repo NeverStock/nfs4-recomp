@@ -156,6 +156,7 @@ void submit(const Draw& d){
     // Black edge vertices must contribute zero light, never darken the scene.
     if(d.additive)s.page=(s.page&~0x60u)|0x20u;
     s.tex=mat.tex;s.raw=mat.raw;s.clut=mat.clut;s.semi=mat.semi;
+    s.ui_atlas=mat.ui_atlas;
     s.horizon=mat.horizon;s.anchor=d.side;
     s.horizon_left=mat.horizon_left;s.horizon_right=mat.horizon_right;
     s.preview_reflection=mat.preview_reflection;

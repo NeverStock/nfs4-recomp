@@ -4,7 +4,8 @@
 namespace nfs4::graphics {
 // The front end owns these preferences. Render jobs receive a snapshot of the selected filter.
 struct DisplayOptions {
-    bool smooth_ui=true,stretch_menu=false,wide_hud=true;
+    bool modern_ui=true,smooth_ui=true,hd_ui=true;
+    bool stretch_menu=false,wide_hud=true;
     bool smooth_movies=true,stretch_movies=false,linear_3d=true;
     unsigned aa=0;
 #ifdef __SWITCH__

@@ -11,6 +11,56 @@ void log_line(const char*,const char* line){last=line;}
 #include "../shared/graphics/display_options.inc"
 #include "../vita/driving_menu.hpp"
 
+static void check_ui_styles(const std::string& path){
+    using namespace nfs4::graphics;
+    char rows[2][32]={"","guard"};
+    auto check=[&](const char* label,bool modern,bool smooth,bool hd){
+        assert(graphics_options(-1,0,rows,1)==1);
+        assert(rows[0]==std::string("UI STYLE|")+label&&!std::strcmp(rows[1],"guard"));
+        assert(std::strlen(label)<=15);
+        assert(display.modern_ui==modern&&display.smooth_ui==smooth&&display.hd_ui==hd);
+    };
+    load_graphics(path.c_str());
+    check("MODERN HD",true,true,true);
+    auto step=[&](int delta){
+        assert(graphics_options(0,delta,rows,1)==1);
+        std::ifstream config(path);
+        std::string line;
+        while(std::getline(config,line)&&line.find("smooth_ui=")!=0){}
+        assert(line==(display.smooth_ui?"smooth_ui=1":"smooth_ui=0"));
+        load_graphics(path.c_str());
+    };
+    step(1);check("CLASSIC",false,false,false);
+    step(1);check("CLASSIC SMOOTH",false,true,false);
+    step(1);check("MODERN",true,false,false);
+    step(1);check("MODERN SMOOTH",true,true,false);
+    step(1);check("MODERN HD",true,true,true);
+    step(-1);check("MODERN SMOOTH",true,true,false);
+    step(-1);check("MODERN",true,false,false);
+    step(-1);check("CLASSIC SMOOTH",false,true,false);
+    step(-1);check("CLASSIC",false,false,false);
+    step(-1);check("MODERN HD",true,true,true);
+    assert(nfs4vita::last=="Graphics ui_style=4 saved");
+
+    auto config=[&](const char* text){
+        std::ofstream(path,std::ios::binary)<<text;
+        load_graphics(path.c_str());
+    };
+    config("smooth_ui=0\r\nmodern_driving=1\r\n");
+    check("CLASSIC",false,false,false);
+    step(-1);
+    assert(driving.modern&&!driving.chase);
+    config("smooth_ui=1\n");
+    check("CLASSIC SMOOTH",false,true,false);
+    config("smooth_ui=1\nui_style=2\n");
+    check("MODERN",true,false,false);
+    config("ui_style=4\nsmooth_ui=0\n");
+    check("MODERN HD",true,true,true);
+    config("smooth_ui=0\nui_style=5\nui_style=-1\nui_style=04\nui_style=2x\nui_style=\n");
+    check("CLASSIC",false,false,false);
+    std::filesystem::remove(path);
+}
+
 static void check_driving(const char* path){
     using namespace nfs4::graphics;
     struct Memory {
@@ -80,11 +130,12 @@ int main(){
     const auto dir=fs::temp_directory_path()/("nfs4-display-"+std::to_string(nonce));
     assert(fs::create_directory(dir));
     const auto path=(dir/"graphics.cfg").string();
+    check_ui_styles(path);
     char rows[12][32]{};
     auto check=[&](bool defaults){
         assert(graphics_options(-1,0,rows,7)==6);
         const char* values[]={
-            defaults?"SMOOTH UI|ON":"SMOOTH UI|OFF",
+            defaults?"UI STYLE|MODERN HD":"UI STYLE|CLASSIC",
             defaults?"MENU SIZE|ORIGINAL":"MENU SIZE|STRETCH",
             defaults?"HUD POSITION|WIDE":"HUD POSITION|CENTER",
             defaults?"SMOOTH MOVIES|ON":"SMOOTH MOVIES|OFF",
@@ -203,6 +254,7 @@ int main(){
     // A missing SD directory leaves the live setting in effect.
     load_graphics(path.c_str());
     assert(graphics_options(0,-1,rows,7)==6);
-    assert(!display.smooth_ui&&nfs4vita::last.find("session only")!=std::string::npos);
+    assert(display.modern_ui&&display.smooth_ui&&!display.hd_ui);
+    assert(nfs4vita::last.find("session only")!=std::string::npos);
     std::puts("PASS handheld live settings, persistence, backup and missing storage");
 }

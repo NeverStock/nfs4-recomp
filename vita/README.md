@@ -133,7 +133,7 @@ returns to the graphics settings.
 
 | Setting | Default | Alternative |
 | --- | --- | --- |
-| Smooth UI | On | Off |
+| UI Style | Modern HD | Classic, Classic Smooth, Modern, Modern Smooth |
 | Menu Size | Original (4:3) | Stretch |
 | HUD Position | Wide | Center |
 | Smooth Movies | On | Off |
@@ -143,6 +143,24 @@ returns to the graphics settings.
 | Race Graphics → Draw Distance | 100% | 75%, 125%, 150%, 200%, 300%, 400%, Unlimited |
 | Race Graphics → Fog Distance | 100% | 75%, 125%, 150%, 200%, Off |
 | Race Graphics → Rival Models | Auto | Max |
+
+**Classic** keeps the original interface and **Modern** adds Vita button
+prompts to menu help, inline hints, police radio commands and replay controls.
+**Classic Smooth** and **Modern Smooth** enable filtering for their respective
+styles. Choose **Modern HD** for sharper text, menu arrows, confirmation
+dialogs, gauges, track maps, radar and replay controls.
+
+In all three modern styles, **Game Options → Controller** shows a static
+Vita diagram and the bindings for the selected preset. Use Left or Right
+to cycle through **A**, **B**, **C** and **M**. Choosing **M** enables
+**Driving → Gamepad → Modern**. Choosing **A**, **B** or **C** returns to
+classic driving. Changing **UI Style** preserves the driving layout and
+starting camera.
+
+New installations start in **Modern HD**. When upgrading, **UI Style**
+replaces **Smooth UI**. The game reads your existing `graphics.cfg` and
+selects **Classic** for `smooth_ui=0` or **Classic Smooth** for `smooth_ui=1`.
+Once you choose a style, the saved `ui_style` takes precedence.
 
 The preferences are stored separately from the memory cards in
 `ux0:data/nfs4hs/graphics.cfg`. Movie size and menu size are independent.

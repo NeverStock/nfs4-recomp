@@ -14,11 +14,13 @@ from movie import generate as generate_movie
 from sound import generate as generate_sound
 import pvr_paths
 from check_lan_hooks import check_lan_hooks
+from ui_assets import generate_ui
 
 def generate_sources(output, projected, direct=False, vehicle_jobs=False, independent=False):
     sources=translate(output,projected,direct,vehicle_jobs,independent)
     if direct:
         check_lan_hooks(output)
+        generate_ui(output)
     generate_shaders(ROOT,output)
     sources.extend(generate(output) for generate in (
         generate_precision,generate_geometry,generate_movie,generate_sound))

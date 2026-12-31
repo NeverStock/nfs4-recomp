@@ -15,6 +15,7 @@
 #include <chrono>
 #endif
 #include "renderer.hpp"
+#include "portable_atlas.hpp"
 #include "../shared/graphics/display_options.hpp"
 #include "../shared/graphics/preview_material.hpp"
 #include "../shared/graphics/command_rules.hpp"
@@ -175,6 +176,25 @@ SDL_Texture *make(int w,int h,int kind){
     check(tex!=nullptr,"GXM texture allocation");SDL_SetTextureScaleMode(tex,SDL_ScaleModeLinear);
     return tex;
 }
+#ifdef NFS4_DIRECT_DRAWS
+// UI textures live outside the evictable guest-page cache. The original
+// order list still chooses the viewport, per-player anchor and draw order.
+struct UiSheet { SDL_Texture* image=nullptr; unsigned revision=0; };
+UiSheet ui_sheets[2];
+template<unsigned Id>
+SDL_Texture* ui_texture(){
+    auto& sheet=ui_sheets[Id-1];
+    bool ready=direct::ui::atlas_pixels(Id,sheet.revision,[](const unsigned char* pixels,int size){
+        auto& texture=ui_sheets[Id-1].image;
+        submit_geometry();
+        check(SDL_RenderFlush(gpu)==0,"UI upload synchronization");
+        if(!texture)texture=make(size,size,SDL_TEXTUREACCESS_STATIC);
+        check(SDL_UpdateTexture(texture,nullptr,pixels,size*4)==0,"UI texture upload");
+    });
+    if(!ready)unavailable("UI texture",Id);
+    return sheet.image;
+}
+#endif
 // Direct draws use clip coordinates. The GXM viewport follows the physical
 // target, while the HUD, projection and scissors keep their 960x544 units.
 void ensure_surface(Target& t,bool race){
@@ -1942,7 +1962,7 @@ bool graphics_draw(const Vertex *v,int count,const Style& s,u32 command,bool spr
     // sampler otherwise mixes the hole with a translucent background on
     // both sides, leaving a one-pixel outline. The four disjoint regions
     // use the same pixel boundaries as the digit and their own clamp UVs.
-    const bool gauge=sprite&&count==4&&hud_inset.address&&
+    const bool gauge=!s.ui_atlas&&sprite&&count==4&&hud_inset.address&&
                      (command&0x1ffffc)==hud_inset.address;
     if(gauge&&v[0].u<hud_inset.l&&v[0].v<hud_inset.t&&
        v[3].u>hud_inset.r&&v[3].v>hud_inset.b&&
@@ -2010,7 +2030,7 @@ bool graphics_draw(const Vertex *v,int count,const Style& s,u32 command,bool spr
         best->valid=true;
     }
     best->dirty=true;best->wide=Display_RaceActive;best->scene=scene;
-    const bool hud=drawing_hud();
+    const bool hud=s.ui_atlas||drawing_hud();
 #if defined(__vita__) && defined(NFS4_DIRECT_GXM)
     if(mesh_available&&!hud&&!s.fade&&race_scene_effect_packet(command)){
         auto& effect=race_effects.emplace_back();
@@ -2051,6 +2071,41 @@ bool graphics_draw(const Vertex *v,int count,const Style& s,u32 command,bool spr
             outside&=unsigned(x<left)|(unsigned(x>right)<<1)|(unsigned(y<top)<<2)|(unsigned(y>bottom)<<3);
         }
         if(outside)return true;
+    }
+#endif
+#ifdef NFS4_DIRECT_DRAWS
+    if(s.ui_atlas){
+        const int size=direct::ui::atlas_size(s.ui_atlas);
+        if(!size||count!=4)return false;
+        SDL_Texture* image=s.ui_atlas==1?ui_texture<1>():ui_texture<2>();
+        const float inv=1.f/size;
+#ifdef NFS4_DIRECT_GXM
+        if(mesh_available){
+            preparation.emplace([&](MeshPacket& packet){
+                std::copy_n(v,4,packet.points);
+                packet.state={image,SDL_BLENDMODE_BLEND,scissor,0,0,true};
+                packet.view=vp;packet.uv={0,0,size,size};
+                // prepare_vertices adds one texel for guest-page gutters.
+                // UI vertices already address the interior of their cell.
+                packet.region={-1,-1,size,size};
+                packet.fit=fit;packet.offset=offset;packet.xscale=best->xscale;packet.yscale=best->yscale;
+                packet.texture_scale=inv;
+                packet.n=4;packet.textured=true;packet.raw=s.raw;
+                packet.sprite=true;packet.local=false;packet.alpha=255;
+            });
+            return true;
+        }
+        preparation.drain();
+#endif
+        const auto first=vertices.size();
+        auto tint=[&](float c){return u8(s.raw?255.f:std::clamp(c*255.f/128,0.f,255.f));};
+        for(int i:{0,1,2,2,1,3}){
+            const auto& p=v[i];
+            vertices.push_back({{xx(p.x),yy(p.y)},{tint(p.r),tint(p.g),tint(p.b),255},
+                                {p.u*inv,p.v*inv}});
+        }
+        append_batch({image,SDL_BLENDMODE_BLEND,scissor,first,6});
+        return true;
     }
 #endif
     float u0=v[0].u,u1=u0,v0=v[0].v,v1=v0;

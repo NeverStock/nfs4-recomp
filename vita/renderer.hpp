@@ -15,6 +15,8 @@ struct Style {
     const TileFade *fade=nullptr;
     float weight=0,min_u=0,min_v=0,du=1,dv=1;
     bool horizon=false,preview_reflection=false;
+    // 0 is the original material, 1 the shared UI sheet, 2 the live track map.
+    u8 ui_atlas=0;
     int anchor=2;
     // Adjacent landscape page or tagged dome palette and the neighbouring
     // UV at the foot of the column. Zero means open.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4
+
+- Add five interface styles on PS Vita and Nintendo Switch under **Game Options → Display → UI Style**. Choose **Modern HD** for sharper menus, instruments, maps, radar and replay controls.
+- Show platform-specific button prompts and controller diagrams in the modern styles. The controller screen now offers the modern driving preset alongside A, B and C.
+- Preserve the previous filtering preference for existing handheld installations. New installations use Modern HD.
+
+See the [release notes](packaging/releases/v0.2.4.md) for upgrade instructions and downloads.
+
 ## 0.2.3
 
 - Add independent gamepad layout and starting camera options on all five platforms. Classic controls and the original camera remain the defaults.

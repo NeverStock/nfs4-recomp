@@ -265,7 +265,11 @@ It composites text and translucent panels after upscaling, including on MetalFX 
 Custom texture and palette packs keep their own sampling path.
 Existing profiles with smoothing disabled stay on **OFF**.
 
-On Switch, **Game Options → Display** controls menu and video filtering, aspect ratios, HUD placement and 3D texture filtering. See the [Switch controls and defaults](switch/README.md#display).
+On [PS Vita](vita/README.md#display) and [Nintendo Switch](switch/README.md#display), open **Game Options → Display → UI Style**. Choose **Modern HD** for sharper menu text, arrows, dialogs, gauges, track maps, radar and replay controls.
+**Modern** and **Modern Smooth** also show platform-specific button prompts and a static controller diagram. **Classic** and **Classic Smooth** keep the original graphics and controller animation.
+The **Smooth** variants filter the original bitmap graphics. Changing the style preserves your driving layout and starting camera.
+
+New handheld installations start in **Modern HD**. If you already have a `graphics.cfg`, the previous **Smooth UI** setting maps to **Classic** when off or **Classic Smooth** when on. You can switch styles at any time.
 
 With multiple displays, **Monitor** selects the screen. In fullscreen, **Refresh Rate** appears when the resolution supports multiple rates. **Frame Rate** sets the target. With VSync on, **CAP** shows the display limit. The left stick steers. Move the right stick down for the rear view, sideways or diagonally to look around, and up or back to center to face forward. In an external view, looking back places the camera in front of the car.
 
@@ -354,11 +358,13 @@ The layout follows the physical button positions. Analog triggers provide propor
 
 When driving a police car, hold the police menu button and use **Shift down** to request backup, **Handbrake** for a roadblock or **Change camera** for a spike belt. The triggers remain active while the menu is open.
 
-On desktop with **Modern UI** on, use a gamepad on **Game Options → Controller** to view its layout. The configuration selector includes **M** for Modern alongside A, B and C. The driving and camera settings work with either interface style.
+With the modern interface active, open **Game Options → Controller** to view the selected layout. On desktop, use a gamepad to bring up the controller diagram. On all platforms, choose **M** for modern driving or **A**, **B** or **C** for a classic preset. The driving and camera settings work with either interface style.
 
 ### Button prompts
 
-With **Modern UI** enabled, menu help, inline button hints, police radio commands and replay controls follow the active keyboard, Xbox, Nintendo or PlayStation controller.
+On PS Vita and Nintendo Switch, all three modern styles show platform-specific buttons in menu help, inline hints, police radio commands and replay controls.
+
+On desktop with **Modern UI** enabled, these prompts follow the active keyboard, Xbox, Nintendo or PlayStation controller.
 Press a bound key or use a gamepad to switch prompts during play. **Game Options → Controller** shows a static illustration of the active device alongside the bindings for the selected driving configuration.
 The illustrations represent controller families. The exact model and finish may differ from the connected hardware.
 These features work in all three **Smooth UI** modes. Switching styles leaves input bindings and vibration unchanged.

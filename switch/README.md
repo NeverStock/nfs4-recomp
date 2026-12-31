@@ -16,7 +16,7 @@ display settings. Press B there to return to graphics.
 
 | Setting | Choices | Default |
 | --- | --- | --- |
-| Smooth UI | On or Off | On |
+| UI Style | Classic, Classic Smooth, Modern, Modern Smooth, Modern HD | Modern HD |
 | Menu Size | Original aspect ratio or Stretch | Original |
 | HUD Position | Wide or Center | Wide |
 | Smooth Movies | On or Off | On |
@@ -28,6 +28,24 @@ display settings. Press B there to return to graphics.
 | Race Graphics → Rival Models | Auto or Max | Auto |
 | Race Graphics → Upscaler | Off, Bilinear, Bicubic, FSR 1 | Off |
 | Race Graphics → Scale Quality | Ultra, Quality, Balanced, Performance | Quality |
+
+**Classic** keeps the original interface and **Modern** adds Nintendo button
+prompts to menu help, inline hints, police radio commands and replay controls.
+**Classic Smooth** and **Modern Smooth** enable filtering for their respective
+styles. Choose **Modern HD** for sharper text, menu arrows, confirmation
+dialogs, gauges, track maps, radar and replay controls.
+
+In all three modern styles, **Game Options → Controller** shows a static
+Switch controller diagram and the bindings for the selected preset. Use Left
+or Right to cycle through **A**, **B**, **C** and **M**. Choosing **M** enables
+**Driving → Gamepad → Modern**. Choosing **A**, **B** or **C** returns to
+classic driving. Changing **UI Style** preserves the driving layout and
+starting camera.
+
+New installations start in **Modern HD**. When upgrading, **UI Style**
+replaces **Smooth UI**. The game reads your existing `graphics.cfg` and
+selects **Classic** for `smooth_ui=0` or **Classic Smooth** for `smooth_ui=1`.
+Once you choose a style, the saved `ui_style` takes precedence.
 
 FXAA filters the final race frame. Draw Distance scales the track visibility
 range and Fog Distance adjusts daytime haze. At 100% the radius matches the

@@ -18,6 +18,7 @@
 #include <switch.h>
 #include <malloc.h>
 #include "../shared/graphics/display_options.hpp"
+#include "portable_atlas.hpp"
 #endif
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -255,6 +256,15 @@ void submit(const GpuVertex *v,int count,GLenum mode,Rect clip,const Style& s,Re
     glDrawArrays(mode,0,count);
     if(stencil_available)glDisable(GL_STENCIL_TEST);
 }
+Rect batch_clip(const Target& target,const Style& s,float fit,float offset){
+    const auto& view=target.view;
+    const int w=target.pixel_w,h=target.pixel_h;
+    const int l=std::max(0,int(std::floor(((s.l-view.x)*fit+offset)*w/view.w)));
+    const int r=std::min(w,int(std::ceil(((s.r+1-view.x)*fit+offset)*w/view.w)));
+    const int t=std::max(0,(s.t-view.y)*h/view.h);
+    const int b=std::min(h,((s.b+1-view.y)*h+view.h-1)/view.h);
+    return {l,t,r-l,b-t};
+}
 struct DrawBatch {
     Target *target=nullptr;
     Rect clip{};
@@ -276,6 +286,8 @@ struct DrawBatch {
 } batch;
 #ifdef __SWITCH__
 #include "../switch/menu.inc"
+void flush_batch();
+#include "../switch/portable_ui.inc"
 static unsigned ui_batches=0,dest_copies=0,ui_draws=0;
 static bool model_drawn=false;
 #include "../switch/frame_stats.inc"
@@ -298,6 +310,12 @@ void flush_batch(){
     glBindFramebuffer(GL_FRAMEBUFFER,batch.target->fbo);
     glViewport(0,0,batch.target->pixel_w,batch.target->pixel_h);
 #ifdef __SWITCH__
+    if(batch.style.ui_atlas){
+        portable_ui::draw();
+        ++ui_batches;
+        batch.vertices.clear();
+        return;
+    }
     if(batch.effect){
         scene_mask(false,batch.effect_car,batch.effect_decal);
         frontend::draw_effect(batch.vertices.data(),int(batch.vertices.size()),batch.clip,
@@ -804,6 +822,7 @@ void graphics_init(){
 #ifdef __SWITCH__
     check_egl(eglSwapInterval(device,1),"Switch swap interval");
     init_light_program();
+    portable_ui::init();
     frontend::init();
 #endif
 #if defined(__SWITCH__)
@@ -970,9 +989,15 @@ bool graphics_draw(const Vertex *points,int count,const Style& s,u32 command,boo
     ++scene_draws;
     auto view=rt->view;
 #ifdef __SWITCH__
+    // Pause panels and controller guides may arrive outside a HUD pass.
+    // They belong on the native page, never in the scaled race target.
+    const bool hud=s.ui_atlas||drawing_hud();
+    if(!batch.vertices.empty()&&batch.style.ui_atlas!=s.ui_atlas)flush_batch();
     if(rt->wide!=bool(Display_RaceActive))rt->valid=false;
-    if(race_scale.mode)rt=race_scale.select(rt,Display_RaceActive&&!pause_scene&&!drawing_hud());
+    if(race_scale.mode)rt=race_scale.select(rt,Display_RaceActive&&!pause_scene&&!hud);
     const int width=rt->pixel_w,height=rt->pixel_h;
+#else
+    const bool hud=drawing_hud();
 #endif
     if(batch.target!=rt || !rt->valid || rt->scene!=scene_number || dirty.w)flush_batch();
     upload();allocate(*rt);
@@ -997,7 +1022,7 @@ bool graphics_draw(const Vertex *points,int count,const Style& s,u32 command,boo
 #endif
     rt->wide=Display_RaceActive;
 #ifdef NFS4_HOST_NATIVE_SCENE
-    if(race_scene_enabled&&rt->wide&&!drawing_hud()){
+    if(race_scene_enabled&&rt->wide&&!hud){
         race_target=rt;
         if(!s.fade&&race_scene_effect_packet(command)){
             auto& effect=race_effects.emplace_back();
@@ -1010,28 +1035,33 @@ bool graphics_draw(const Vertex *points,int count,const Style& s,u32 command,boo
         }
     }
 #endif
-    float fit=rt->wide && drawing_hud()?((4.f/3)/(float(width)/height)):1.f;
+    float fit=rt->wide&&hud?((4.f/3)/(float(width)/height)):1.f;
     float offset=(1-fit)*view.w*.5f*(1+(s.anchor==2?hud_side(command):s.anchor));
 #ifdef __SWITCH__
     if(!nfs4::graphics::display.wide_hud)offset=(1-fit)*view.w*.5f;
-    if(rt->wide&&!drawing_hud()&&!sprite&&!s.tex&&!s.check&&!s.set&&!s.fade&&
+    if(rt->wide&&!hud&&!sprite&&!s.tex&&!s.check&&!s.set&&!s.fade&&
        draw_light(*rt,points,count,s)){
         batch.target=rt;
         return true;
     }
     finish_lights();
+    if(s.ui_atlas){
+        ++ui_draws;
+        portable_ui::append(*rt,points,count,s,fit,offset);
+        return true;
+    }
 #endif
     GpuVertex v[4]{};
     float u0=points[0].u,u1=u0,v0=points[0].v,v1=v0;
     for(int i=1;i<count;++i){u0=std::min(u0,points[i].u);u1=std::max(u1,points[i].u);v0=std::min(v0,points[i].v);v1=std::max(v1,points[i].v);}
     // Clamp the bilinear footprint inside the tile, excluding the
     // half-texel endpoints of menu and HUD tiles, including flipped UVs.
-    if(s.tex&&!sprite&&(!rt->wide||drawing_hud())&&count==4){
+    if(s.tex&&!sprite&&(!rt->wide||hud)&&count==4){
         if(u1>u0){u0=std::ceil(u0);u1=std::floor(u1);}
         if(v1>v0){v0=std::ceil(v0);v1=std::floor(v1);}
     }
-    const bool point=s.tex&&!s.fade&&!rt->wide&&!drawing_hud()&&!sprite&&count==3&&s.preview_reflection;
-    float x0=width,y0=height,x1=0,y1=0;bool depth=rt->wide&&!drawing_hud()&&!sprite&&count>=2;
+    const bool point=s.tex&&!s.fade&&!rt->wide&&!hud&&!sprite&&count==3&&s.preview_reflection;
+    float x0=width,y0=height,x1=0,y1=0;bool depth=rt->wide&&!hud&&!sprite&&count>=2;
     for(int i=0;i<count;++i){
         const auto& p=points[i];auto& a=v[i];a.pos[0]=(p.x-view.x)*fit+offset;a.pos[1]=p.y-view.y;
         a.w=1/std::max(1e-8f,p.q);a.depth=p.inv_depth;
@@ -1077,7 +1107,7 @@ bool graphics_draw(const Vertex *points,int count,const Style& s,u32 command,boo
     const bool line=count==2;
     const bool fast=!depth&&(!line||!s.tex)&&!s.set&&!s.check&&!s.fade&&!cutout&&
                     !(s.um|s.vm|s.uo|s.vo)&&!(s.tex&&op==3);
-    if(!rt->wide||drawing_hud())++ui_draws;
+    if(!rt->wide||hud)++ui_draws;
     const bool preview=!rt->wide&&Display_MenuModelFrame&&s.tex&&count==3;
     if(preview)model_drawn=true;
     if(batch.menu&&!fast)flush_batch();
@@ -1086,7 +1116,7 @@ bool graphics_draw(const Vertex *points,int count,const Style& s,u32 command,boo
         // The upper bits of a UI vertex's mode select its sampler. Keep
         // preview materials independent of fonts and HUD, even in one batch.
         const bool nearest=preview?!nfs4::graphics::display.linear_3d:
-            (!rt->wide||drawing_hud())&&!nfs4::graphics::display.smooth_ui;
+            (!rt->wide||hud)&&!nfs4::graphics::display.smooth_ui;
         const float mode=float(op+(nearest?16:point?8:0));
         for(int i=0;i<count;++i)v[i].depth=mode;
     }
@@ -1109,12 +1139,8 @@ bool graphics_draw(const Vertex *points,int count,const Style& s,u32 command,boo
 #endif
     if(effect || (opaque && !car && !decal && (count>=3||fast) && !s.fade && !s.um && !s.vm && !s.uo && !s.vo &&
        !cutout)){
-        const int left=std::max(0,int(std::floor(((s.l-view.x)*fit+offset)*width/view.w)));
-        const int right=std::min(width,int(std::ceil(((s.r+1-view.x)*fit+offset)*width/view.w)));
-        const int top=std::max(0,(s.t-view.y)*height/view.h);
-        const int bottom=std::min(height,((s.b+1-view.y)*height+view.h-1)/view.h);
-        const Rect clip{left,top,right-left,bottom-top};
-        if((!fast&&batch.point!=point)||batch.depth!=depth||batch.style.set!=s.set||batch.clip.x!=left||batch.clip.y!=top||
+        const Rect clip=batch_clip(*rt,s,fit,offset);
+        if((!fast&&batch.point!=point)||batch.depth!=depth||batch.style.set!=s.set||batch.clip.x!=clip.x||batch.clip.y!=clip.y||
             batch.clip.w!=clip.w||batch.clip.h!=clip.h||batch.vertices.size()>8192)flush_batch();
         if(batch.vertices.empty()){batch.target=rt;batch.clip=clip;batch.depth=depth;batch.point=point;batch.style=s;}
 #ifdef __SWITCH__

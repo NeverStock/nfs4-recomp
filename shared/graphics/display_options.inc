@@ -9,19 +9,31 @@
 
 namespace nfs4::graphics {
 namespace {
+// Match the compact desktop menu. Keep the order stable for graphics.cfg.
+constexpr const char* ui_styles[]={"CLASSIC","CLASSIC SMOOTH","MODERN","MODERN SMOOTH","MODERN HD"};
+constexpr unsigned ui_style_count=sizeof(ui_styles)/sizeof(ui_styles[0]);
+unsigned ui_style(){
+    if(!display.modern_ui)return unsigned(display.smooth_ui);
+    return display.hd_ui?4:2+unsigned(display.smooth_ui);
+}
+void set_ui_style(unsigned style){
+    display.modern_ui=style>=2;
+    display.smooth_ui=style==1||style>=3;
+    display.hd_ui=style==4;
+}
+
 struct Option {
     bool DisplayOptions::*value;
     const char *key,*label,*off,*on;
 };
 constexpr Option options[]={
-    {&DisplayOptions::smooth_ui,    "smooth_ui",    "SMOOTH UI",    "OFF","ON"},
     {&DisplayOptions::stretch_menu, "stretch_menu", "MENU SIZE",    "ORIGINAL","STRETCH"},
     {&DisplayOptions::wide_hud,     "wide_hud",     "HUD POSITION", "CENTER","WIDE"},
     {&DisplayOptions::smooth_movies,"smooth_movies","SMOOTH MOVIES","OFF","ON"},
     {&DisplayOptions::stretch_movies,"stretch_movies","MOVIE SIZE",  "ORIGINAL","STRETCH"},
     {&DisplayOptions::linear_3d,    "linear_3d",    "3D FILTER",    "POINT","LINEAR"}
 };
-constexpr unsigned option_count=sizeof(options)/sizeof(options[0]);
+constexpr unsigned option_count=1+sizeof(options)/sizeof(options[0]); // UI Style plus the toggles.
 #ifdef __SWITCH__
 struct UpscaleOption {
     unsigned DisplayOptions::*value;
@@ -71,6 +83,7 @@ void load_graphics(const char* path){
     auto* f=std::fopen(path,"rb");
     if(!f&&errno==ENOENT)f=std::fopen((config_path+".bak").c_str(),"rb");
     if(!f)return;
+    unsigned style=ui_style_count;
     char line[96];
     while(std::fgets(line,sizeof(line),f)){
         line[std::strcspn(line,"\r\n")]=0;
@@ -80,6 +93,7 @@ void load_graphics(const char* path){
         if(*v&&std::strlen(v)<=3&&std::strspn(v,"0123456789")==std::strlen(v)){
             unsigned value=0;
             for(auto p=v;*p;++p)value=value*10+(*p-'0');
+            if(!std::strcmp(line,"ui_style")&&!v[1]&&value<ui_style_count)style=value;
 #ifdef __SWITCH__
             for(const auto& item:upscale_options)
                 if(!std::strcmp(line,item.key)&&value<item.modes.size())display.*item.value=value;
@@ -88,19 +102,24 @@ void load_graphics(const char* path){
                 if(!std::strcmp(line,race_keys[i]))set_race_value(i,value);
         }
         if((*v!='1'&&*v!='0')||v[1])continue;
+        // Old profiles only had the two classic filters. An explicit UI
+        // style takes precedence regardless of the order of the keys.
+        if(!std::strcmp(line,"smooth_ui"))set_ui_style(*v=='1');
         if(!std::strcmp(line,"modern_driving"))driving.modern=*v=='1';
         if(!std::strcmp(line,"start_chase_camera"))driving.chase=*v=='1';
         for(const auto& item:options)
             if(!std::strcmp(item.key,line))display.*item.value=*v=='1';
     }
     std::fclose(f);
+    if(style<ui_style_count)set_ui_style(style);
 }
 
 bool save_graphics(){
     const auto temp=config_path+".tmp",backup=config_path+".bak";
     auto* f=std::fopen(temp.c_str(),"wb");
     if(!f)return false;
-    bool ok=true;
+    // Keep the filter readable by earlier versions.
+    bool ok=std::fprintf(f,"ui_style=%u\nsmooth_ui=%d\n",ui_style(),int(display.smooth_ui))>=0;
     for(const auto& item:options)
         if(std::fprintf(f,"%s=%d\n",item.key,int(display.*item.value))<0)ok=false;
 #ifdef __SWITCH__
@@ -142,10 +161,15 @@ unsigned graphics_options(int index,int delta,char (*rows)[32],unsigned capacity
     if(unsigned(index)<n&&(delta==-1||delta==1)){
         const char* key;
         unsigned value;
-        if(unsigned(index)<option_count){
-            auto& flag=display.*options[index].value;
+        if(index==0){
+            value=(ui_style()+ui_style_count+delta)%ui_style_count;
+            set_ui_style(value);
+            key="ui_style";
+        }else if(unsigned(index)<option_count){
+            const auto& item=options[index-1];
+            auto& flag=display.*item.value;
             flag=!flag;
-            key=options[index].key;
+            key=item.key;
             value=flag;
 #ifdef __SWITCH__
         }else if(unsigned(index)<aa_index){
@@ -171,8 +195,9 @@ unsigned graphics_options(int index,int delta,char (*rows)[32],unsigned capacity
                       saved?"saved":"session only, graphics.cfg write failed");
         nfs4vita::log_line("%s",line);
     }
-    for(unsigned i=0;i<n&&i<option_count;++i){
-        const auto& item=options[i];
+    if(n)std::snprintf(rows[0],32,"UI STYLE|%s",ui_styles[ui_style()]);
+    for(unsigned i=1;i<n&&i<option_count;++i){
+        const auto& item=options[i-1];
         std::snprintf(rows[i],32,"%s|%s",item.label,display.*item.value?item.on:item.off);
     }
     if(n>option_count){
