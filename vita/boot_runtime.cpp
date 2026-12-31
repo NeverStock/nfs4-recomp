@@ -43,6 +43,9 @@ void Display_BeginRaceFrame(){
 #endif
 }
 void Display_EndRace(){
+#if (defined(__vita__) || defined(__SWITCH__)) && defined(NFS4_DIRECT_DRAWS)
+    void motion_reset(); motion_reset();
+#endif
 #ifdef NFS4_DIRECT_DRAWS
     void cancel_reset_banks(); cancel_reset_banks();
 #endif
@@ -140,10 +143,20 @@ void Interrupts_Poll(Cpu& c,Memory& m){
     // the music driver needs. While the timer owes a real interrupt, give
     // the game another dispatch opportunity before the next long wait.
     // The handler guard and the hardware timer still own delivery.
-#ifdef __SWITCH__
-    // A blocking swap spans several sound timer ticks. Race simulation
-    // can reach the next swap before the usual 2048-poll interval, too.
-    if(poll_timers())poll_countdown=32;
+#if defined(__SWITCH__) || (defined(__vita__) && defined(NFS4_INDEPENDENT_SIM))
+    // Both a blocking swap and waiting for a sealed scene can span several
+    // timer interrupts. Light scenes may finish before 2048 poll sites,
+    // deferring input and simulation until a later, heavier section.
+    // Recheck promptly only while a real, unmasked timer event is owed.
+    if(poll_timers()){
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+        // Leave room for the current sound and vehicle callbacks to finish
+        // on the producer CPU. The idle edge still services the next poll.
+        poll_countdown=Display_RaceActive?256:32;
+#else
+        poll_countdown=32;
+#endif
+    }
 #else
     if(poll_timers()&&!Display_RaceActive)poll_countdown=32;
 #endif

@@ -36,6 +36,11 @@ def check_audio(text):
         # plus one ADPCM block per channel. A start may cover a song change.
         if abs(elapsed - count * 1.28) > 3 or gap >= 30000:
             errors.append(f'Audio deadline missed in window {i}')
+        # Both the music callback and the mixer normally run at 100 Hz.
+        # A wrapped pending count can spin on one cursor for tens of
+        # thousands of callbacks while output on the audio thread is fine.
+        if cursors > 2 * count + 10:
+            errors.append(f'Music cursor serviced {cursors} times in {count} periods in window {i}')
         if not starts and (not cursors or abs(reads - count * 441 / 28) > 441 / 28 + 2):
             errors.append(f'Unexpected stereo ADPCM consumption in window {i}')
     if not periods:

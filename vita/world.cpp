@@ -12,6 +12,9 @@
 #ifdef NFS4_DIRECT_DRAWS
 #include "direct_draw.hpp"
 #include "simulation_profile.hpp"
+#if defined(__vita__) || defined(__SWITCH__)
+#include "presentation_motion.hpp"
+#endif
 #if defined(__vita__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif

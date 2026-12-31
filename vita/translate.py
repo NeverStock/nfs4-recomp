@@ -5,6 +5,29 @@ from pathlib import Path
 import re
 from scalar_flow import simplify, group_arithmetic, fuse_order_packets, pack_stack_runs, fuse_tagged_access, group_register_spans
 
+def presentation_hooks(name,body):
+    # Sample once per frame, before projection. Keep the camera calculation
+    # on simulation poses and scope vehicle overrides to one world view.
+    hooks={
+        'Render_StartFrameRender__Fv': ('nfs4_Draw_StartFrameRender__Fv(c, m);',
+            'void motion_frame(Memory&); motion_frame(m);'),
+        'Camera_GetViewInfo__FiP17DRender_tCalcViewi': ('L80085C74: ;',
+            'void motion_camera(Memory&,u32,u32); motion_camera(m,c.S1,c.S3);'),
+        'Render_StartRenderingWorldView__Fi': ('nfs4_Camera_SetCamera__FP13DRender_tView(c, m);',
+            'void motion_vehicles(Memory&); motion_vehicles(m);'),
+        'Render_RenderPlayerView__Fii': ('nfs4_func_800B3F80(c, m);',
+            'void motion_restore(); motion_restore();'),
+        'Sim_ProcessPause__Fv': ('nfs4_MPause_Logic__Fv(c, m);',
+            'void motion_reset(); motion_reset();'),
+        'Nfs2_ResetGame__Fv': ('nfs4_Sim_Restart__Fv(c, m);',
+            'void motion_reset(); motion_reset();'),
+    }
+    if name not in hooks:return body
+    edge,call=hooks[name]
+    if body.count(edge)!=1:raise ValueError('Presentation boundary changed: '+name)
+    return body.replace(edge,edge+'\n#if defined(__vita__) || defined(__SWITCH__)\n'
+                        '        { '+call+' }\n#endif')
+
 def music_queue(name,body):
     """Reserve the second request both when sizing and when opening a stream."""
     def before(edge,add):
@@ -603,6 +626,19 @@ def translate(output,projected=False,direct=False,vehicle_jobs=False,independent
             if module=='nfs4' and name=='Input_Update__Fv':body=driving_controls(body)
             if module=='nfs4' and name=='iSNDstreamreleasecallback':
                 body='        if(!can_release_stream(m,c.A0))return;\n'+body
+            if direct and module=='nfs4' and name=='iSNDleaveaudio':
+                # The poll at the loop head can run an interrupt that drains
+                # pending audio ticks in a nested leave. Recheck the reloaded
+                # count before decrementing it. Zero would wrap to 65535 and
+                # replay minutes of 100 Hz callbacks in a single frame.
+                edge='        L800EAF14: ;\n        Interrupts_Poll(c, m);\n'
+                if body.count(edge)!=1 or body.count('L800EAF3C: ;')!=1:
+                    raise ValueError('Audio tick drain loop changed')
+                pos=body.index(edge)+len(edge)
+                end=body.index('\n',pos)
+                if 'c.V0 = mem.ReadU16((c.S0 + 0xB2u))' not in body[pos:end]:
+                    raise ValueError('Audio tick count no longer reloaded after poll')
+                body=body[:end]+'\n        if (c.V0 == 0u) goto L800EAF3C;'+body[end:]
             if direct and module=='nfs4' and name=='iSNDpacketserve':
                 # S1 is the estimated position in samples, just before the
                 # unsigned ring subtraction against the last serviced block.
@@ -1185,6 +1221,7 @@ def translate(output,projected=False,direct=False,vehicle_jobs=False,independent
 #endif''')
             if direct and module=='nfs4':
                 body=music_queue(name,body)
+                body=presentation_hooks(name,body)
                 if name=='LoadShapesAndMakePmx_EnvMap__FPcP12Draw_tPixMapii':
                     edge='        L800BA4D0: ;'
                     if body.count(edge)!=1:raise ValueError('Environment map loader changed')

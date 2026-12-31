@@ -200,13 +200,29 @@ static void sprites_and_replay(Cpu& c,Memory& m){
         }
         u32 gauge=player+20;
         setup(gauge,128,55,32,13,14);
-        setup(player+41*20,28,13,5,17,31);
+        // Gears 1 through 6, neutral and reverse share one shaded socket.
+        // Cutting out the original sprite rectangle removes its HD backing.
+        for(int i=0;i<8;++i){
+            const u32 digit=player+(41+i)*20;
+            setup(digit,28+i,13,5,19,38);
+            commands.clear();
+            Sprite(c,m,gauge);
+            Sprite(c,m,digit);
+            assert(commands.size()==2);
+            const auto& frame=commands[0];
+            expect(frame,Atlas::Hud,20);
+            assert(frame.identity==gauge+4&&frame.side==2);
+            assert(frame.v[0].x==13&&frame.v[0].y==14&&frame.v[3].x==68&&frame.v[3].y==46);
+            const auto& glyph=commands[1];
+            expect(glyph,Atlas::Hud,10+i);
+            assert(glyph.identity==digit+4&&glyph.side==frame.side);
+            assert(glyph.v[0].x==19&&glyph.v[0].y==38&&glyph.v[3].x==32&&glyph.v[3].y==43);
+        }
+        display.hd_ui=false;
         commands.clear();
         Sprite(c,m,gauge);
-        assert(commands.size()==4);
-        for(auto& d:commands)assert(d.identity==gauge+4&&d.state.ui_atlas==1);
-        assert(commands[0].v[3].y==31&&commands[1].v[0].y==36);
-        assert(commands[2].v[3].x==17&&commands[3].v[0].x==30);
+        assert(commands.size()==1&&!commands[0].state.ui_atlas&&commands[0].identity==gauge+4);
+        display.hd_ui=true;
     }
     u32 camera=sprites+54*20;
     setup(camera,0,31,19,32,48);

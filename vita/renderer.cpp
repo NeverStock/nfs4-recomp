@@ -647,6 +647,9 @@ void switch_prepare_maps(Memory& m){
     env_begin=env_end=0;
     if(game_cpu){
         race_renderer.prepare_grid(m,game_cpu->GP);
+        // Submit the atlas uploads while the sound banks are still loading.
+        // Otherwise the first race swap also drains the entire starting grid.
+        glFlush();
         const auto heap=mallinfo();
         log_line("Switch grid heap %u KiB used, %u KiB free in arena, %u atlas textures",
                  unsigned(heap.uordblks>>10),unsigned(heap.fordblks>>10),unsigned(atlas_filters.images.size()));

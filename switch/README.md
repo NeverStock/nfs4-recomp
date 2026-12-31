@@ -149,6 +149,17 @@ the file before the automated drive, isolates both memory cards, and exits
 after 60 frames of results. It ignores steering and menu input during the
 test. Hold Plus and Minus to stop early. Normal launches need no test files.
 
+The portable scene producer samples camera and vehicle motion together.
+Physics still runs at 64 Hz. Each view uses the same sampled pose for the
+body, suspension, wheel contacts, shadows and attached lights. The game
+restores the inputs before the next view or simulation step.
+
+Run `python tools/check_motion_trace.py startup.log` on the saved race log.
+It checks distance travelled on isolated two-tick frames against the adjacent
+single-tick frames. The `Motion eye` and `Motion car` records are cumulative
+within a continuous run. A value of 1000 means equal displacement. This
+check complements the swap and audio checks in `switch/race_check.py`.
+
 The log separates movie, menu, car preview and race presentation intervals.
 Focus changes and resume start a new sample. The maximum pre-swap and swap
 durations may come from different frames. Swap time includes VSync.

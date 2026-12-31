@@ -266,23 +266,8 @@ void Sprite(Cpu& c,Memory& m,u32 e){
     if(hud::enabled()){
         auto art=hud::element(m,slot,uv,w,h);
         if(art&&ui::tile(d,art.atlas,art.cell)){
-            // The HD camera artwork already has a transparent number window.
-            // The gauge opening follows the live digit slot for each player.
-            if(slot==1){
-                const u32 digit=e+40*20;
-                const int l=int16_t(m.ReadU16(digit+8))-x,t=int16_t(m.ReadU16(digit+10))-y;
-                const int r=l+m.ReadU16(digit+16),b=t+m.ReadU16(digit+18);
-                if(l>0&&t>0&&l<r&&t<b&&r<w&&b<h){
-                    auto part=[&](int x0,int y0,int x1,int y1){
-                        auto tile=sprite_quad(x+x0,y+y0,x1-x0,y1-y0,tint,uv,e+4);
-                        ui::tile(tile,art.atlas,art.cell,float(x0)/w,float(y0)/h,float(x1)/w,float(y1)/h);
-                        queue(m,tile);
-                    };
-                    part(0,0,w,t);part(0,b,w,h);
-                    part(0,t,l,b);part(r,t,w,b);
-                    return;
-                }
-            }
+            // The HD gauge supplies the dark backing for the translucent
+            // gear glyph. Only the original VRAM gauge needs a cutout.
             queue(m,d);
             return;
         }

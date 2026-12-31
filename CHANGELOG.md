@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.6
+
+- Smooth camera and vehicle motion on Vita and Switch while keeping physics at 64 Hz. Keep wheels, lights and shadows in sync with the car.
+- Service pending race timers sooner and prevent an audio counter from wrapping during a nested interrupt.
+- Restore the dark background behind the gear indicator in the Modern HD gauge.
+- Submit Switch texture uploads during sound loading to reduce work on the first race frame.
+
+See the [release notes](packaging/releases/v0.2.6.md) for installation and update instructions.
+
 ## 0.2.5
 
 - Fix a Nintendo Switch startup failure in v0.2.4 that returned players to HOME before the first screen. Global destructors now share one exit handler, leaving room for the game workers to shut down safely.

@@ -691,6 +691,15 @@ a summary when these fields exist. Older reports remain readable.
 
 ### Per-frame timing on PS Vita
 
+The portable renderer resamples camera and vehicle poses at the display
+cadence while simulation continues at 64 Hz. In automated races,
+`Motion eye` and `Motion car` compare the distance travelled during an
+isolated two-tick frame to the two adjacent one-tick frames. Check the
+saved journal with `python tools/check_motion_trace.py startup.log`.
+The raw and displayed ratios are stored in thousandths. The jump counters
+use a threshold of 1.7 times the adjacent mean. Use the flip trace below
+to check for missed refreshes separately.
+
 In a full direct GXM driving test, the game stores timestamps in process
 memory and writes `frame-times.bin` after the last measured results frame.
 Manual launches do not start the observer or replace the SDL display callback.
