@@ -19,9 +19,15 @@ def direct_source(root, module, source):
         if 'DesktopRace.TrackPath(' in branch:
             return branch.replace('Nfs4Port.DesktopRace.TrackPath(m, c.A0);',
                                   'void select_track_file(Memory&,u32); select_track_file(m,c.A0);')
+        # The desktop controller art and captions replace individual parts
+        # of the guide. Keep the complete original diagram on both handhelds.
+        if any(tag in branch for tag in ('ButtonPrompts.', 'NativeDrawBuilders.Controller',
+                                         'GlCore.ModernInterface')):
+            return original or ''
         # Vita already handles the wheel liners in race_scene_render.hpp
         # and pause input in translate.py, including the slider limit.
-        if any(tag in branch for tag in ('NativePreview.RecessLiner', 'DesktopPause.',
+        if any(tag in branch for tag in ('NativePreview.RecessLiner', 'DesktopPause.', 'RaceCamera.',
+                                         'HighStakesSettings.StepDrivingPreset', 'RaceControls.', 'driveSlot', 'drive.Pedals(',
                                          'UiRules.PauseStep(', 'uint sliderLimit =')):
             return original or ''
         # Desktop audio scheduling and typed vehicle hooks have separate
@@ -44,6 +50,9 @@ def direct_source(root, module, source):
         source = source.replace(setup, '        mem.WriteU32((c.GP + 0x1270u), c.A1);\n' + setup)
         for name in ('DesktopMenuShapes', 'DesktopMenuTv'):
             helper = (root/'generated'/(name+'.cs')).read_text(encoding='utf-8')
+            # The extra ShapeInfo pointer is only used for desktop help icons.
+            helper = helper.replace('NativeDrawBuilders.MenuShape(m, vertices, material, c.S4)',
+                                    'NativeDrawBuilders.MenuShape(m, vertices, material)')
             source += re.sub(r'(?:public|private) static void (Desktop\w+)\(',
                              r'public static void \1_Orig(',helper)
         source = re.sub(r'(Desktop(?:DrawShape|ScaleShape|DrawTV))\(c, m\)',r'nfs4_front.\1(c, m)',source)

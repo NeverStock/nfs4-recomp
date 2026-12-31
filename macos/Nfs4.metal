@@ -168,25 +168,106 @@ struct Page {
         float2 k = t.a>.5f ? factors : float2(1,0);
         return float4(saturate(t.rgb*f.color*(255.f/128.f))*k.x,k.y)*coverage;
     }
-    float4 tap(float2 p, thread float &coverage) const {
+    float4 tap(float2 p, thread float &coverage, float detail = 0) const {
         p = clamp(p,f.bounds.xy,f.bounds.zw);
         float2 lo = floor(p), hi = min(lo+1,f.bounds.zw), d = fract(p);
         float a,b,c,e;
         float4 tl = weighted(lo,a), tr = weighted(float2(hi.x,lo.y),b);
         float4 bl = weighted(float2(lo.x,hi.y),c), br = weighted(hi,e);
         coverage = mix(mix(a,b,d.x),mix(c,e,d.x),d.y);
-        return mix(mix(tl,tr,d.x),mix(bl,br,d.x),d.y);
+        float4 color = mix(mix(tl,tr,d.x),mix(bl,br,d.x),d.y);
+        if (detail > 0) {
+            // Prefer the side of the edge nearest to the bilinear estimate.
+            // Use one set of weights for color, blend and key coverage.
+            float4 alpha = float4(a,b,c,e);
+            float4 diff = abs(alpha-coverage);
+            diff = max(diff,abs(float4(tl.r,tr.r,bl.r,br.r)-color.r));
+            diff = max(diff,abs(float4(tl.g,tr.g,bl.g,br.g)-color.g));
+            diff = max(diff,abs(float4(tl.b,tr.b,bl.b,br.b)-color.b));
+            float4 w = float4(1-d.x,d.x,1-d.x,d.x)*float4(1-d.y,1-d.y,d.y,d.y);
+            w /= 1 + (6*detail)*diff*diff;
+            w /= dot(w,float4(1));
+            coverage = dot(alpha,w);
+            color = tl*w.x+tr*w.y+bl*w.z+br*w.w;
+        }
+        return color;
+    }
+    // Blend Catmull-Rom with a cubic B-spline to round sample corners
+    // without losing the one-texel strokes in the small font.
+    float4 cubic(float t) const {
+        float s = 1-t;
+        float a = s*s*(s/12-t/4), b = t*t*(t/12-s/4);
+        return float4(a,s-2*a+b,t-2*b+a,b);
+    }
+    // The original four-bit font stores a continuous mask. Some HUD
+    // palettes collapse it to just transparent, half and full intensity.
+    float glyphLevel(float2 p) const {
+        int2 uv = ((int2(clamp(p,f.bounds.xy,f.bounds.zw))&u.window.xy)|u.window.zw)&255;
+        int2 page = int2((f.page&15)*64,((f.page>>4)&1)*256);
+        uint word = packWord(wordAt(vram,page+int2(uv.x>>2,uv.y),u.factor));
+        return float((word >> (4*(uv.x&3)))&15)/15.f;
+    }
+    float glyphMask(float midpoint, float size) const {
+        float2 uv = clamp(f.uv,f.bounds.xy,f.bounds.zw);
+        float4 wx = cubic(fract(uv.x)), wy = cubic(fract(uv.y));
+        float2 p = floor(uv)-1;
+        float sum = 0;
+        for (int j=0;j<4;++j) {
+            float4 row = float4(glyphLevel(p), glyphLevel(p+float2(1,0)),
+                                glyphLevel(p+float2(2,0)), glyphLevel(p+float2(3,0)));
+            sum += wy[j]*dot(wx,row);
+            p.y += 1;
+        }
+        float width = .13f+.36f*sqrt(size);
+        return smoothstep(midpoint-width,midpoint+width,sum);
+    }
+    // Round one-texel steps on small icons while retaining the original
+    // colors and transparency. Clamp every tap to the current sprite.
+    float4 icon(float size, thread float &coverage) const {
+        float2 p = clamp(f.uv,f.bounds.xy,f.bounds.zw);
+        float4 ref = tap(p,coverage);
+        float2 t = fract(p), s = 1-t;
+        float2 a = s*s*s/6, b = t*t*t/6;
+        float4 wx = float4(a.x,s.x-2*a.x+b.x,t.x-2*b.x+a.x,b.x);
+        float4 wy = float4(a.y,s.y-2*a.y+b.y,t.y-2*b.y+a.y,b.y);
+        float4 sum = 0;
+        float total = 0, alpha = 0;
+        for (int j=0;j<4;++j)
+        for (int i=0;i<4;++i) {
+            float c;
+            float2 at = floor(p)+float2(i-1,j-1);
+            float4 v = weighted(clamp(at,f.bounds.xy,f.bounds.zw),c);
+            float3 d = abs(v.rgb-ref.rgb);
+            float distance = max(max(d.r,d.g),max(d.b,abs(c-coverage)));
+            float w = wx[i]*wy[j]/(1+13*distance*distance);
+            sum += w*v;
+            alpha += w*c;
+            total += w;
+        }
+        float amount = 1-smoothstep(.1f,1.f,size);
+        coverage = mix(coverage,alpha/total,amount);
+        return mix(ref,sum/total,amount);
     }
     float4 samplePage(float2 dx, float2 dy, thread float &coverage) const {
         float size = max(dot(dx,dx),dot(dy,dy));
         if (!u.rgb || (u.filter==2 && size<=1.0001f))
             return weighted(clamp(floor(f.uv+.5f),f.bounds.xy,f.bounds.zw),coverage);
+        if (u.filter==4 && size<1 && all(f.bounds.zw-f.bounds.xy<64.f)) return icon(size,coverage);
+        if (u.filter==5 && size<1) {
+            float4 ink = wordAt(vram,int2((f.clut&63)*16+15,f.clut>>6),u.factor);
+            float peak = max(ink.r,max(ink.g,ink.b));
+            if (peak>0 && ink.a<.5f) {
+                float4 mid = wordAt(vram,int2((f.clut&63)*16+8,f.clut>>6),u.factor);
+                coverage = glyphMask(mid.a>.5f ? .61f : .53f,size);
+                return float4(saturate(ink.rgb*f.color*(255.f/128.f)),0)*coverage;
+            }
+        }
         if (u.filter==3 && size<1) {
             float2 centre=floor(f.uv+.5f), delta=f.uv-centre;
             float width=mix(.5f,1.f,smoothstep(.25f,1.f,size));
             return tap(centre+sign(delta)*max(float2(0),(abs(delta)-.5f)/width+.5f),coverage);
         }
-        if (size<=1) return tap(f.uv,coverage);
+        if (size<=1) return tap(f.uv,coverage,u.filter==4 ? 1-size : 0);
         dx *= .25f*min(1.f,16.f/max(length(dx),1.f));
         dy *= .25f*min(1.f,16.f/max(length(dy),1.f));
         float a,b,c,d;
@@ -198,11 +279,19 @@ struct Page {
 constant int dither[16] = {-4,0,-3,1,2,-2,3,-1,-3,1,-4,0,3,-1,2,-2};
 // Apple GPU framebuffer fetch blends against the ordered destination pixel,
 // including reverse subtract and the PS1 mask bit, in a single draw.
-fragment float4 primFS(Fragment f [[stage_in]], float4 dst [[color(0)]],
-                       constant Prim &u [[buffer(0)]], texture2d<float> vram [[texture(0)]],
-                       texture2d_array<float> pages [[texture(1)]], texture2d<float> image [[texture(2)]],
-                       texture2d<float> replacement [[texture(3)]], texture2d<float> palette [[texture(4)]],
-                       texture2d<float> previous [[texture(5)]]) {
+// A screen-space draw contributes source + destination * transmission.
+// Keep signed contributions for subtractive panels and the actual glyph
+// coverage. Neither term depends on the current jittered world color.
+inline float4 compose(float3 source, float transmission, float3 destination,
+                      float mask, thread float4 &hud) {
+    hud = float4(source, 1.f - transmission);
+    return float4(source + destination * transmission, mask);
+}
+
+inline float4 shadePrim(Fragment f, float4 dst, constant Prim &u, texture2d<float> vram,
+                        texture2d_array<float> pages, texture2d<float> image,
+                        texture2d<float> replacement, texture2d<float> palette,
+                        texture2d<float> previous, thread float4 &hud) {
     float2 dx=dfdx(f.uv), dy=dfdy(f.uv);
     if (f.clip<0 || (u.checkMask && dst.a>=.5f)) discard_fragment();
     float2 k = u.blend<0 ? float2(1,0) : u.blend==0 ? float2(.5f,.5f)
@@ -220,7 +309,7 @@ fragment float4 primFS(Fragment f [[stage_in]], float4 dst [[color(0)]],
             coverage = shape == 2 ? covered.x * covered.y : covered.y;
             if (coverage <= 0.f) discard_fragment();
         }
-        return float4(f.color * (coverage * k.x) + dst.rgb * mix(1.f, k.y, coverage), mask);
+        return compose(f.color * (coverage * k.x), mix(1.f, k.y, coverage), dst.rgb, mask, hud);
     }
     if (f.page & 0xe000) {
         int3 rgb = int3(f.color*255+.5f);
@@ -231,6 +320,7 @@ fragment float4 primFS(Fragment f [[stage_in]], float4 dst [[color(0)]],
             float4 t=replace ? replacement.sample(linearEdge,coord) : image.sample(linearEdge,f.uv);
             if (!replace && (f.page&0x800)) {
                 if (t.a<=0) discard_fragment();
+                hud = float4(t.rgb * t.a, t.a);
                 return float4(round(mix(dst.rgb,t.rgb,t.a)*31)/31.f,mask);
             }
             if (t.a<.5f) discard_fragment();
@@ -245,7 +335,23 @@ fragment float4 primFS(Fragment f [[stage_in]], float4 dst [[color(0)]],
             rgb=clamp(rgb+dither[(p.y&3)*4+(p.x&3)],0,255);
         }
         float3 color=u.rgb ? saturate(float3(rgb)/255.f) : float3(min(rgb>>3,31))/31.f;
-        return float4(color*k.x+dst.rgb*k.y,mask);
+        return compose(color*k.x, k.y, dst.rgb, mask, hud);
+    }
+    if (u.filter == 6 || u.filter == 7) {
+        float2 a = dx * .25f, b = dy * .25f;
+        float4 tile = .25f * (image.sample(linearEdge,f.uv-a-b) + image.sample(linearEdge,f.uv+a-b)
+                            + image.sample(linearEdge,f.uv-a+b) + image.sample(linearEdge,f.uv+a+b));
+        float coverage = tile.a;
+        if (coverage <= .001f) discard_fragment();
+        if (u.filter == 7) {
+            float3 art = saturate(tile.rgb / coverage * f.color * (255.f / 128.f));
+            return compose(art*coverage, 1.f-coverage, dst.rgb, mask, hud);
+        }
+        float4 ink = wordAt(vram,int2((f.clut&63)*16+15,f.clut>>6),u.factor);
+        if (all(ink == 0)) discard_fragment();
+        float2 factors = ink.a > .5f ? k : float2(1,0);
+        float3 rgb = saturate(f.color*ink.rgb*(255.f/128.f));
+        return compose(rgb*factors.x*coverage, mix(1.f,factors.y,coverage), dst.rgb, max(mask,ink.a), hud);
     }
     Page page{vram,palette,pages,f,u,k};
     float coverage, unused;
@@ -263,7 +369,30 @@ fragment float4 primFS(Fragment f [[stage_in]], float4 dst [[color(0)]],
         coverage=all(cell>=u.inset.xy) && all(cell<u.inset.zw) ? 0.f : 1.f;
     if (coverage<=.001f) discard_fragment();
     float stp=page.decode(clamp(cell,f.bounds.xy,f.bounds.zw),unused).a;
-    return float4(t.rgb*coverage+dst.rgb*mix(1.f,t.a,coverage),max(mask,stp));
+    return compose(t.rgb*coverage, mix(1.f,t.a,coverage), dst.rgb, max(mask,stp), hud);
+}
+
+fragment float4 primFS(Fragment f [[stage_in]], float4 dst [[color(0)]],
+                       constant Prim &u [[buffer(0)]], texture2d<float> vram [[texture(0)]],
+                       texture2d_array<float> pages [[texture(1)]], texture2d<float> image [[texture(2)]],
+                       texture2d<float> replacement [[texture(3)]], texture2d<float> palette [[texture(4)]],
+                       texture2d<float> previous [[texture(5)]]) {
+    float4 unused;
+    return shadePrim(f,dst,u,vram,pages,image,replacement,palette,previous,unused);
+}
+
+struct HudOutput {
+    float4 original [[color(0)]];
+    float4 layer [[color(1)]];
+};
+fragment HudOutput hudFS(Fragment f [[stage_in]], float4 dst [[color(0)]],
+                       constant Prim &u [[buffer(0)]], texture2d<float> vram [[texture(0)]],
+                       texture2d_array<float> pages [[texture(1)]], texture2d<float> image [[texture(2)]],
+                       texture2d<float> replacement [[texture(3)]], texture2d<float> palette [[texture(4)]],
+                       texture2d<float> previous [[texture(5)]]) {
+    HudOutput out;
+    out.original = shadePrim(f,dst,u,vram,pages,image,replacement,palette,previous,out.layer);
+    return out;
 }
 
 struct MeshVertex {
@@ -335,13 +464,11 @@ struct FxUniforms {
     int hud, pad;
 };
 kernel void prepareTemporal(texture2d<float> world [[texture(0)]],
-                            texture2d<float> finalImage [[texture(1)]],
                             depth2d<float> z [[texture(2)]],
                             texture2d<uint,access::read> owners [[texture(3)]],
                             texture2d<half,access::write> color [[texture(4)]],
                             texture2d<float,access::write> depth [[texture(5)]],
                             texture2d<half,access::write> motion [[texture(6)]],
-                            texture2d<float,access::write> overlay [[texture(7)]],
                             constant FxUniforms &u [[buffer(0)]], constant float4 *cars [[buffer(1)]],
                             uint2 pos [[thread_position_in_grid]]) {
     uint2 q=pos+u.origin;
@@ -365,18 +492,13 @@ kernel void prepareTemporal(texture2d<float> world [[texture(0)]],
     }
     depth.write(float4(d),pos);
     motion.write(half4(half2(clamp(mv,-size,size)),0,0),pos);
-    float3 raw=world.read(q).rgb;
-    float3 rgb=raw;
+    float3 rgb=world.read(q).rgb;
     if (u.mode>=2) {
         float2 step=1.f/float2(world.get_width(),world.get_height());
         rgb=resolveColor(world,(float2(q)+.5f)*step,step,u.mode);
     }
     float3 linear=select(pow((rgb+.055f)/1.055f,float3(2.4f)),rgb/12.92f,rgb<=.04045f);
     color.write(half4(half3(linear),1),pos);
-    // Preserve the game's ordered HUD blend, including subtractive draws.
-    // Its changed pixels are composited after both MetalFX passes.
-    float3 composite=finalImage.read(q).rgb;
-    overlay.write(u.hud && any(raw!=composite) ? float4(composite,1) : float4(0),pos);
 }
 
 struct UiVertex { packed_float2 xy, uv; uchar4 color; };
@@ -400,14 +522,21 @@ float3 outputRGB(float3 rgb, float vivid) {
     // imagery in Vivid mode uses a wider range of the display primaries.
     return mix(srgbToP3*linear,linear,vivid*.80f);
 }
+inline float3 compositeHud(float3 world, float4 hud) {
+    return saturate(world*(1-hud.a)+hud.rgb);
+}
 fragment float4 uiFS(Ui in [[stage_in]], texture2d<float> tex [[texture(0)]],
-                     texture2d<float> overlay [[texture(1)]], constant float2 &options [[buffer(0)]]) {
+                     texture2d<float> overlay [[texture(1)]], constant float4 &options [[buffer(0)]],
+                     constant float4 &hudRegion [[buffer(1)]]) {
     float4 sampled=tex.sample(linearEdge,in.uv);
     if (options.y>0) {
         float3 linear=saturate(sampled.rgb);
         float3 rgb=select(1.055f*pow(linear,float3(1.f/2.4f))-.055f,linear*12.92f,linear<=.0031308f);
-        float4 hud=overlay.sample(linearEdge,in.uv);
-        sampled=float4(rgb*(1-hud.a)+hud.rgb,1);
+        sampled=float4(rgb,1);
+    }
+    if (options.z>0) {
+        float4 hud=overlay.sample(linearEdge,hudRegion.xy+in.uv*hudRegion.zw);
+        sampled=float4(compositeHud(sampled.rgb,hud),1);
     }
     float4 color=in.color*sampled;
     return float4(outputRGB(color.rgb,options.x),color.a);

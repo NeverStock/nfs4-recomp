@@ -121,7 +121,8 @@ internal static class GlFsr1
         }
         """;
 
-    internal const string Rcas = Header + "\n" + """
+    internal const string Rcas = Header + "\n" + GlUpscaleShaders.Hud + "\n" + """
+        in vec2 vUv;
         void main() {
             ivec2 p = ivec2(gl_FragCoord.xy);
             vec3 center = fetchRgb(p);
@@ -140,7 +141,7 @@ internal static class GlFsr1
             float gain = 0.5 * min(0.1875, min(headroom.r, min(headroom.g, headroom.b)));
             vec3 detail = 4.0 * center - ((left + right) + (up + down));
             vec3 result = center + detail * (gain / (1.0 - 4.0 * gain));
-            fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+            fragColor = vec4(compositeHud(clamp(result, 0.0, 1.0), vUv), 1.0);
         }
         """;
 }

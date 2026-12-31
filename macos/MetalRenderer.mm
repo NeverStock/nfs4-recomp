@@ -25,11 +25,14 @@ constexpr auto outputFormat = MTLPixelFormatRGBA16Float;
 constexpr auto colorFormat = MTLPixelFormatRGBA8Unorm;
 constexpr auto zFormat = MTLPixelFormatDepth32Float_Stencil8;
 enum Test { None, Write, Read, Mark, Equal, Different, Ground, Reset, Tests };
-enum Shader { Fill, ClearZ, Display, Primitive, MarkOwner, Mesh, UI, Shaders };
+enum Shader { Fill, ClearZ, Display, Primitive, MarkOwner, Mesh, UI, Hud, Shaders };
 struct Resource {
     Texture tex, depth;
     std::unique_ptr<FxScene> scene;
     Buffer buffer;
+    void overwrite() {
+        if (scene && (!scene->recording || scene->captured)) scene->invalidate();
+    }
 };
 
 // One in-order command queue owned by the host thread. Command buffers retain
@@ -43,11 +46,12 @@ struct Renderer {
     CAMetalLayer *layer;
     id<CAMetalDrawable> drawable;
     Render encoder;
-    Texture active, fallback, scratch;
+    Texture active, activeHud, fallback, scratch, displayHud;
+    simd_float4 hudRegion{};
     MetalSpatial spatial;
     unsigned spatialKey;
     MetalTemporal temporal;
-    unsigned displaySource,displayKey,temporalKey;
+    unsigned displaySource,displayKey,hudKey,temporalKey;
     int displayMode;
     simd_uint2 displayOrigin;
     Compute readWords, writeWords, resolve;
@@ -64,6 +68,10 @@ struct Renderer {
     Buffer arena;
     size_t used;
 
+    void overwrite(unsigned key) {
+        auto it=resources.find(key);
+        if (it!=resources.end()) it->second.overwrite();
+    }
     Texture texture(unsigned key) {
         auto it = resources.find(key);
         return it == resources.end() ? fallback : it->second.tex;
@@ -75,7 +83,7 @@ struct Renderer {
     void end() {
         [encoder endEncoding];
         encoder = nil;
-        active = nil;
+        active = activeHud = nil;
     }
     void commit(bool wait = false) {
         end();
@@ -110,8 +118,9 @@ struct Renderer {
         if (layers>1) { d.textureType=MTLTextureType2DArray; d.arrayLength=layers; }
         return [device newTextureWithDescriptor:d];
     }
-    void target(Texture color, Texture depth=nil, bool clear=false, MTLClearColor value={}) {
-        if (encoder && active==color && hasDepth==(depth!=nil) && !clear) return;
+    void target(Texture color, Texture depth=nil, bool clear=false, MTLClearColor value={},
+                Texture hud=nil, bool clearHud=false) {
+        if (encoder && active==color && activeHud==hud && hasDepth==(depth!=nil) && !clear && !clearHud) return;
         end();
         auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
         auto a=pass.colorAttachments[0];
@@ -119,6 +128,14 @@ struct Renderer {
         a.loadAction=clear ? MTLLoadActionClear : MTLLoadActionLoad;
         a.storeAction=MTLStoreActionStore;
         a.clearColor=value;
+        if (hud) {
+            auto second=pass.colorAttachments[1];
+            second.texture=hud;
+            second.loadAction=clearHud ? MTLLoadActionClear : MTLLoadActionLoad;
+            second.clearColor=MTLClearColorMake(0,0,0,0);
+            second.storeAction=MTLStoreActionStore;
+        }
+        activeHud=hud;
         hasDepth=depth!=nil;
         if (depth) {
             pass.depthAttachment.texture=depth;
@@ -209,8 +226,8 @@ bool Renderer::initialize(NSWindow *window,int factor) {
     writeWords=kernel(@"writeWords");
     resolve=kernel(@"resolvePage");
     if (!readWords || !writeWords || !resolve) { NSLog(@"[Metal] %@",error); return false; }
-    NSString *vs[]={@"screenVS",@"screenVS",@"screenVS",@"primVS",@"primVS",@"meshVS",@"uiVS"};
-    NSString *fs[]={@"fillFS",@"fillFS",@"displayFS",@"primFS",@"primFS",@"meshFS",@"uiFS"};
+    NSString *vs[]={@"screenVS",@"screenVS",@"screenVS",@"primVS",@"primVS",@"meshVS",@"uiVS",@"primVS"};
+    NSString *fs[]={@"fillFS",@"fillFS",@"displayFS",@"primFS",@"primFS",@"meshFS",@"uiFS",@"hudFS"};
     for (int shader=0;shader<Shaders;++shader) for (int z=0;z<2;++z) {
         if (z && (shader==UI || shader==Display)) continue;
         if (!z && (shader==ClearZ || shader==Mesh || shader==MarkOwner)) continue;
@@ -222,6 +239,15 @@ bool Renderer::initialize(NSWindow *window,int factor) {
         a.pixelFormat=shader==UI ? outputFormat : colorFormat;
         if (z) d.depthAttachmentPixelFormat=d.stencilAttachmentPixelFormat=zFormat;
         if (shader==ClearZ || shader==MarkOwner) a.writeMask=MTLColorWriteMaskNone;
+        if (shader==Hud) {
+            // Keep the normal color/mask attachment for readbacks. The
+            // second attachment stores a signed source term and coverage.
+            auto hud=d.colorAttachments[1];
+            hud.pixelFormat=MTLPixelFormatRGBA16Float;
+            hud.blendingEnabled=YES;
+            hud.sourceRGBBlendFactor=hud.sourceAlphaBlendFactor=MTLBlendFactorOne;
+            hud.destinationRGBBlendFactor=hud.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        }
         if (shader==UI) {
             a.blendingEnabled=YES;
             a.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;
@@ -341,6 +367,7 @@ EXPORT void metal_upload(unsigned key,int x,int y,int w,int h,const uint8_t *pix
     @autoreleasepool {
         auto tex=gpu->texture(key);
         if (w<=0 || h<=0 || x<0 || y<0 || x+w>tex.width || y+h>tex.height) return;
+        gpu->overwrite(key);
         gpu->end();
         size_t offset;
         auto data=gpu->stream(channels==4 ? pixels : nullptr,size_t(w)*h*4,offset);
@@ -365,6 +392,7 @@ EXPORT void metal_fill(unsigned key,int x,int y,int w,int h,unsigned short word)
         int s=gpu->scale;
         w=std::min(w,int(t.width)/s-x); h=std::min(h,int(t.height)/s-y);
         if (w<=0 || h<=0 || x<0 || y<0) return;
+        gpu->overwrite(key);
         simd_float4 c={(word&31)/31.f,((word>>5)&31)/31.f,((word>>10)&31)/31.f,float(word>>15)};
         if (!x && !y && w*s==t.width && h*s==t.height) {
             gpu->target(t,nil,true,MTLClearColorMake(c.x,c.y,c.z,c.w));
@@ -383,7 +411,10 @@ EXPORT void metal_copy(unsigned src,unsigned dst,int x,int y,int dx,int dy,int w
         int s=gpu->scale;
         w=std::min({w,int(a.width)/s-x,int(b.width)/s-dx});
         h=std::min({h,int(a.height)/s-y,int(b.height)/s-dy});
-        if (w>0 && h>0 && std::min({x,y,dx,dy})>=0) blit(a,b,x,y,dx,dy,w,h);
+        if (w>0 && h>0 && std::min({x,y,dx,dy})>=0) {
+            gpu->overwrite(dst);
+            blit(a,b,x,y,dx,dy,w,h);
+        }
     }
 }
 // Use the normal readWords kernel, including the exact RGB5 conversion and
@@ -474,10 +505,23 @@ EXPORT void metal_prims(unsigned target,unsigned vram,unsigned pages,unsigned im
         }
         auto &resource=gpu->resources.at(target);
         auto scene=resource.scene.get();
-        if (scene && hud && !scene->captured) {
+        bool isolate=scene && hud && !depth && !owner && !reset;
+        if (scene && (!scene->recording || !isolate)) resource.overwrite();
+        // A new dialog over a restored page can still bypass Spatial,
+        // even though there is no new camera for temporal reconstruction.
+        if (isolate) scene->recording=true;
+        bool first=isolate && !scene->captured;
+        if (first) {
             auto color=resource.tex;
             if (!scene->world) scene->world=gpu->make((int)color.width,(int)color.height);
-            if (scene->world) {
+            if (!scene->hud) {
+                auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                     width:color.width height:color.height mipmapped:NO];
+                d.storageMode=MTLStorageModePrivate;
+                d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+                scene->hud=[gpu->device newTextureWithDescriptor:d];
+            }
+            if (scene->world && scene->hud) {
                 blit(color,scene->world,0,0,0,0,(int)color.width/gpu->scale,(int)color.height/gpu->scale);
                 scene->captured=true;
             }
@@ -489,7 +533,9 @@ EXPORT void metal_prims(unsigned target,unsigned vram,unsigned pages,unsigned im
                 box.add(vehicle,p*float(gpu->scale));
             }
         }
-        gpu->sceneTarget(target,depth);
+        isolate=isolate && scene->captured;
+        if (isolate) gpu->target(resource.tex,resource.depth,false,{},scene->hud,first);
+        else gpu->sceneTarget(target,depth);
         auto e=gpu->encoder;
         if (reset) gpu->resetDepth({0,0,gpu->active.width,gpu->active.height});
         if (scene) [e setViewport:scene->viewport(resource.tex.width,resource.tex.height,hud)];
@@ -514,7 +560,8 @@ EXPORT void metal_prims(unsigned target,unsigned vram,unsigned pages,unsigned im
                     [e setVertexBytes:&slack length:4 atIndex:3];
                     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first vertexCount:length];
                 };
-                if (!owner) draw(Primitive,!depth ? None : decal ? Ground : transparent ? Read : Write,0);
+                if (isolate) draw(Hud,None,0);
+                else if (!owner) draw(Primitive,!depth ? None : decal ? Ground : transparent ? Read : Write,0);
                 else {
                     if (transparent) draw(Primitive,Different,0);
                     else draw(MarkOwner,Mark,0);
@@ -523,13 +570,19 @@ EXPORT void metal_prims(unsigned target,unsigned vram,unsigned pages,unsigned im
             });
     }
 }
-EXPORT void metal_scene(unsigned target,int x,int y,int w,int h,const void *lights,int count,int reverse,const void *camera) {
+EXPORT void metal_scene(unsigned target,int x,int y,int w,int h,const void *lights,int count,int reverse,int fx,const void *camera) {
     @autoreleasepool {
         gpu->sceneTarget(target,true);
         auto &resource=gpu->resources.at(target);
-        if (camera && gpu->temporal.supported) {
+        if (fx && (gpu->spatial.supported || (camera && gpu->temporal.supported))) {
             if (!resource.scene) resource.scene=std::make_unique<FxScene>();
-            gpu->temporal.begin(*resource.scene,camera,resource.depth);
+            resource.scene->recording=true;
+            if (camera && gpu->temporal.supported) gpu->temporal.begin(*resource.scene,camera,resource.depth);
+            else {
+                resource.scene->viewportOffset={};
+                resource.scene->serial=0;
+                resource.scene->captured=false;
+            }
         } else resource.scene.reset();
         [gpu->encoder setViewport:MTLViewport{0,0,double(resource.tex.width),double(resource.tex.height),0,1}];
         gpu->sceneKey=target;
@@ -575,7 +628,20 @@ EXPORT void metal_display(unsigned src,unsigned dst,int x,int y,int w,int h,int 
         s.displayOrigin=simd_make_uint2(x*s.scale,y*s.scale);
         Region r{x,y,w,h,s.scale,mode};
         [s.encoder setFragmentBytes:&r length:sizeof(r) atIndex:0];
-        [s.encoder setFragmentTexture:s.texture(src) atIndex:0];
+        auto image=s.texture(src);
+        s.displayHud=nil;
+        s.hudKey=0;
+        auto it=s.resources.find(src);
+        if (it!=s.resources.end() && it->second.scene) it->second.scene->recording=false;
+        if (mode!=1 && it!=s.resources.end() && it->second.scene && it->second.scene->captured) {
+            s.hudKey=dst;
+            auto &scene=*it->second.scene;
+            image=scene.world;
+            s.displayHud=scene.hud;
+            float dx=float(s.scale)/image.width,dy=float(s.scale)/image.height;
+            s.hudRegion=simd_make_float4(x*dx,y*dy,w*dx,h*dy);
+        }
+        [s.encoder setFragmentTexture:image atIndex:0];
         [s.encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         s.end();
     }
@@ -614,7 +680,7 @@ EXPORT int metal_temporal(unsigned key,int w,int h,int outputRate) {
         if (w<=0 || h<=0 || key!=s.displayKey || !key || !fx.supported ||
             ((fx.ow!=w || fx.oh!=h) && desktop.window.inLiveResize)) return 0;
         auto found=s.resources.find(s.displaySource);
-        if (found==s.resources.end() || !found->second.scene) return 0;
+        if (found==s.resources.end() || !found->second.scene || !found->second.scene->serial) return 0;
         auto &r=found->second;
         auto src=s.texture(key);
         if (!fx.configure(s.device,src.width,src.height,w,h,outputRate>0)) return 0;
@@ -662,13 +728,15 @@ EXPORT void metal_ui_draw(unsigned key,int x,int y,int w,int h,unsigned vertex,u
     [e setScissorRect:MTLScissorRect{NSUInteger(x),NSUInteger(y),NSUInteger(w),NSUInteger(h)}];
     [e setVertexBuffer:s.uiVertices offset:s.vertexOffset+vertex*20 atIndex:0];
     bool reconstructed=key && key==s.temporalKey;
-    simd_float2 options={vivid,reconstructed ? 1.f : 0.f};
+    bool hud=key && key==s.hudKey && s.displayHud;
+    simd_float4 options={vivid,reconstructed ? 1.f : 0.f,hud ? 1.f : 0.f,0};
     [e setFragmentBytes:&options length:sizeof(options) atIndex:0];
+    [e setFragmentBytes:&s.hudRegion length:sizeof(s.hudRegion) atIndex:1];
     bool scaled=key && key==s.spatialKey;
     auto image=scaled ? s.spatial.output : s.texture(key);
     if (reconstructed) image=s.temporal.generated ? s.temporal.midpoint : s.temporal.current;
     [e setFragmentTexture:image atIndex:0];
-    [e setFragmentTexture:reconstructed ? s.temporal.overlay : s.fallback atIndex:1];
+    [e setFragmentTexture:hud ? s.displayHud : s.fallback atIndex:1];
     if (scaled && !s.spatial.reported) {
         s.spatial.reported=true;
         NSLog(@"[MetalFX] Spatial %lux%lu -> %lux%lu",s.spatial.inputW,s.spatial.inputH,
@@ -695,6 +763,8 @@ static void present(bool midpoint) {
         s.temporal.generated=false;
         if (!midpoint) {
             if (!s.temporalKey) s.temporal.idle();
+            // A paused image may be presented again without a new display
+            // resolve. Its overlay lives until the next resolve as well.
             s.temporalKey=s.spatialKey=s.displayKey=0;
         }
         s.drawable=nil;

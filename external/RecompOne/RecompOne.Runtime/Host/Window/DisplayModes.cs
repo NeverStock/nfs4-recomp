@@ -75,6 +75,14 @@ public static partial class HostWindow
             }
         }
 
+        internal static void LoadInterface()
+        {
+            bool modern = Config.GetBool("ModernInterface", true);
+            Hle.GlCore.ModernInterface = modern;
+            Hle.GlCore.SmoothInterface = Config.GetBool(modern ? "SmoothInterface" : "ClassicSmoothInterface", true);
+            Hle.GlCore.HdInterface = Config.GetBool("HdInterface", true);
+        }
+
         internal static void Initialize()
         {
             if (_window != null)
@@ -82,7 +90,7 @@ public static partial class HostWindow
                 _window.Resize += _ => GraphicsOptions.WindowChanged();
                 _window.Move += _ => GraphicsOptions.WindowChanged();
             }
-            Hle.GlCore.SmoothInterface = Config.GetBool("SmoothInterface", true);
+            LoadInterface();
             if (Handle == null) return;
             ReadScreens();
             LoadSelection(Config.Fullscreen);

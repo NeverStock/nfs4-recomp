@@ -29,6 +29,22 @@ def edit(lines, addr, old, new, expected, module="nfs4"):
     return f"{name}: {found} x '{old}'"
 
 
+def desktop_driving(lines, log):
+    # Some reads advance S2 before invoking the device. Remember the slot
+    # at the load, then substitute only the sampled value after dispatch.
+    def insert(anchor, code, count=1, before=False):
+        branch = "#if NFS4_DESKTOP_RENDERER\n" + code + "\n#endif"
+        body = branch + "\n" + anchor if before else anchor + "\n" + branch
+        log.append(edit(lines, 0x8009CF3C, anchor, body, count))
+
+    insert("        nfs4_nfs4.Device_Update__Fv(c, m);",
+           "        var drive = Nfs4Port.RaceControls.Capture();\n        uint driveSlot = 0;")
+    insert("        c.A0 = mem.ReadU32(c.S2);", "        driveSlot = c.S2;", 18, before=True)
+    insert("        Dispatcher.Call(c, m, c.V0);",
+           "        c.V0 = drive.Button(m, driveSlot, c.V0);", 18)
+    insert("        L8009DAD4: ;", "        drive.Pedals(m, c.FP, c.S4);")
+
+
 def desktop_parity_hooks(lines, log):
     # Work on the game's scratch vertex, never the source mesh or simulation.
     def before(addr, anchor, injected):
@@ -39,6 +55,13 @@ def desktop_parity_hooks(lines, log):
         log.append(edit(lines, addr, anchor, anchor + "\n#if NFS4_DESKTOP_RENDERER\n" +
                         injected + "\n#endif", 1))
 
+    # Only the live race exits its introduction through this call. Replays
+    # and subsequent camera changes keep their own Camera_SetMode paths.
+    before(0x800829B8, "        c.RA = 0x80082B5Cu;", """        if (RecompOne.Runtime.Host.HostWindow.GraphicsOptions.StartChaseCamera)
+        {
+            c.A1 = Nfs4Port.RaceCamera.ChaseMode(m, c.S0, c.V0 + 0x478u);
+            RecompOne.Runtime.Pgxp.PgxpCpu.Invalidate(5);
+        }""")
     before(0x800C4034, "        mem.WriteU16(c.T0, (ushort)c.V1);", """        if (Nfs4Port.NativePreview.RecessLiner)
         {
             c.V1 = (ushort)Nfs4Port.SurfaceRules.LinerX((short)c.V1);
@@ -813,7 +836,8 @@ def native_menu_shapes(lines, log):
                     result.append(line)
                 if flush.startswith("L"):
                     result.append(f"        material.SemiTrans = ({flags} & 1) != 0;")
-                result.append("        Nfs4Port.NativeDrawBuilders.MenuShape(m, vertices, material);")
+                # S4 holds the original ShapeInfo pointer, including the help icon table.
+                result.append("        Nfs4Port.NativeDrawBuilders.MenuShape(m, vertices, material, c.S4);")
                 submitted += 1
                 if flush.startswith("L"):
                     continue
@@ -1151,6 +1175,7 @@ def main():
     log.append(edit(lines, 0x800C6970, "(int)c.V0 < 320 ?",
                     "(int)c.V0 < (RecompOne.Runtime.Pgxp.Pgxp.Enabled ? 1344 : 320) ?", 4))
     
+    desktop_driving(lines, log)
     # Sample steering with the other local controls, so the queue, recorder and network
     # player all see the same value. The two stores are the normal and modifier layouts.
     hook = "        mem.WriteU8(c.T3, (byte)c.V0);"
@@ -1324,6 +1349,50 @@ def main():
         (0x8004F3B8, "MenuQuad(c, m, shaded: false, transparent: true)"),
         (0x8004F49C, "ReflectedFontGlyph(c, m)"),
     ))
+    # Offer the host-only gamepad preset without adding an invalid fourth
+    # entry to the original configuration table or its memory-card record.
+    for addr, forward in ((0x80024060, "true"), (0x800240C8, "false")):
+        entry = "        var mem = (PSMemory)m;"
+        log.append(edit(lines, addr, entry, "#if NFS4_DESKTOP_RENDERER\n"
+                        f"        if (Nfs4Port.HighStakesSettings.StepDrivingPreset(m, c.A0, {forward})) return;\n"
+                        "#endif\n" + entry, 1, module="front"))
+    anchor = "        c.RA = 0x8001F300u;"
+    log.append(edit(lines, 0x8001F1E4, anchor, "#if NFS4_DESKTOP_RENDERER\n"
+                    "        if (Nfs4Port.ButtonPrompts.DrivingGuide && mem.ReadU32(c.S4 + 4) == 522)\n"
+                    "        {\n            c.A0 = c.SP + 0x18u;\n            mem.WriteU16(c.A0, 'M');\n        }\n"
+                    "#endif\n" + anchor, 1, module="front"))
+    for register in ("A0", "A3"):
+        load = f"        c.{register} = mem.ReadU8((c.S3 + 0x6Du));"
+        log.append(edit(lines, 0x8004544C, load, "#if NFS4_DESKTOP_RENDERER\n"
+                        f"        if (Nfs4Port.ButtonPrompts.DrivingGuide) c.{register} = 0;\n"
+                        "        else\n#endif\n" + load, 1, module="front"))
+    anchor = "        c.RA = 0x800456E8u;"
+    log.append(edit(lines, 0x8004544C, anchor, "#if NFS4_DESKTOP_RENDERER\n"
+                    "        Nfs4Port.ButtonPrompts.GuideCaption(m, c.SP + 0x20u, c.S3, c.S5);\n"
+                    "#endif\n" + anchor, 1, module="front"))
+    anchor = "        c.RA = 0x80045930u;"
+    log.append(edit(lines, 0x8004544C, anchor, "#if NFS4_DESKTOP_RENDERER\n"
+                    "        Nfs4Port.ButtonPrompts.CaptionEnd(c.A1, c.A3);\n"
+                    "#endif\n" + anchor, 1, module="front"))
+    color = "        c.FP = mem.ReadU32(c.V0);"
+    log.append(edit(lines, 0x8004544C, color, "#if NFS4_DESKTOP_RENDERER\n"
+                    "        if (Nfs4Port.ButtonPrompts.ModernGuide(m, c.S3)) c.FP = 0xffe6cfu;\n"
+                    "        else\n#endif\n" + color, 1, module="front"))
+    # Keep the input, vibration and menu state machine intact. Replace
+    # only its visual layers and the lines on the configuration diagram.
+    entry = "        var mem = (PSMemory)m;"
+    for addr, draw in ((0x80043F64, "ControllerDiagram"), (0x80045128, "ControllerKey")):
+        log.append(edit(lines, addr, entry, "#if NFS4_DESKTOP_RENDERER\n"
+                        f"        if (Nfs4Port.NativeDrawBuilders.{draw}(c, m)) return;\n"
+                        "#endif\n" + entry, 1, module="front"))
+    shape = "        nfs4_front.DrawShapeExtended__FiiiiiiP18tDrawShapeExtended(c, m);"
+    log.append(edit(lines, 0x8001CC64, shape, "#if NFS4_DESKTOP_RENDERER\n"
+                    "        if (!Nfs4Port.NativeDrawBuilders.ControllerHeader(c, m))\n"
+                    "#endif\n" + shape, 1, module="front"))
+    for effect in (shape, "        nfs4_nfs4.Flare_2DHalo__Fiiiii(c, m);"):
+        log.append(edit(lines, 0x800441CC, effect, "#if NFS4_DESKTOP_RENDERER\n"
+                        "        if (!RecompOne.Runtime.Hle.GlCore.ModernInterface)\n"
+                        "#endif\n" + effect, 1, module="front"))
     native_menu_shapes(lines, log)
     call = "        nfs4_nfs4.R3DCar_InsertCarFacetMenuII__FP8Car_tObji(c, m);"
     log.append(edit(lines, 0x80012BA8, call, "#if NFS4_DESKTOP_RENDERER\n"

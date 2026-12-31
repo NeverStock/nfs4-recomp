@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 using RecompOne.Runtime.Context;
 using RecompOne.Runtime.Hle;
@@ -20,6 +21,9 @@ internal static class NativeHudViews
     {
         public readonly List<NativeDraw> Commands = [];
         public NativeViewEnvironment Environment;
+        public ReadOnlyMemory<Vector2> Route;
+        public HudRadar.Projection Radar;
+        public bool Mirror;
         public bool Native, Ready;
     }
 
@@ -57,6 +61,8 @@ internal static class NativeHudViews
     {
         var view = Views[id];
         view.Commands.Clear();
+        view.Route = default;
+        view.Radar = default;
         view.Environment = ReadEnvironment(cpu, memory, id);
         capturing = view;
         return view;
@@ -100,20 +106,25 @@ internal static class NativeHudViews
         try
         {
             cpu.A0 = player;
+            view.Mirror = memory.ReadU32(FirstHud + 0x2c) != 0;
             if (IsTrackMap(memory, player))
             {
+                uint shape = UiRules.MapShape();
+                GlyphAtlas route = null;
+                if (HudArt.Enabled) HudMap.TryGet(memory, cpu.GP, shape, out route, out view.Route);
                 Game.Hud_BuildMapMarkers__Fi(cpu, memory);
-                bool mirror = memory.ReadU32(FirstHud + 0x2c) != 0;
-                view.Commands.Add(NativeDrawBuilders.HudTextureQuad(memory, UiRules.MapShape(), 0, 0, 0x808080, true,
-                    mirror ? HudMirror.Map : HudMirror.None));
+                view.Commands.Add(NativeDrawBuilders.HudTextureQuad(memory, shape, 0, 0, 0x808080, true,
+                    view.Mirror ? HudMirror.Map : HudMirror.None, route));
             }
             else
             {
+                if (HudArt.Enabled) view.Radar = HudRadar.Projection.Read(memory, player, view.Mirror);
                 Game.Hud_BuildRadar__Fi(cpu, memory);
                 uint shape = UiRules.RadarShape(cpu.V0);
                 int width = (short)memory.ReadU16(shape + 16);
-                view.Commands.Add(NativeDrawBuilders.HudTextureQuad(memory, shape, 0, 0, 0x808080, true, HudMirror.None));
-                view.Commands.Add(NativeDrawBuilders.HudTextureQuad(memory, shape, width, 0, 0x808080, true, HudMirror.Image));
+                var radar = HudArt.Enabled ? HudRadar.For(cpu.V0, width, memory.ReadU16(shape + 18)) : null;
+                view.Commands.Add(NativeDrawBuilders.HudTextureQuad(memory, shape, 0, 0, 0x808080, true, HudMirror.None, radar));
+                view.Commands.Add(NativeDrawBuilders.HudTextureQuad(memory, shape, width, 0, 0x808080, true, HudMirror.Image, radar));
             }
             view.Commands.Add(new NativeDraw(InstrumentPage));
             view.Ready = true;
@@ -159,43 +170,80 @@ internal static class NativeHudViews
 
     public static void DrawMarker(CpuContext cpu, IMemory memory)
     {
-        uint template = 0x80111f5c + cpu.A1 * 20, tint = memory.ReadU32(cpu.SP + 0x10);
+        uint template = HudArt.Templates + cpu.A1 * 20, tint = memory.ReadU32(cpu.SP + 0x10);
         ushort width = memory.ReadU16(template + 16), height = memory.ReadU16(template + 18);
-        NativeDrawBuilders.QueueSprite(memory, (int)cpu.A2, (int)cpu.A3, width, height, tint,
-            memory.ReadU8(template), memory.ReadU8(template + 1), memory.ReadU16(template + 2));
+        int x = (int)cpu.A2, y = (int)cpu.A3;
+        Vector2 position = default;
+        if (HudArt.Enabled && MarkerCenter(cpu, memory) is Vector2 center)
+        {
+            x = y = 0;
+            position = center - new Vector2(width, height) * .5f;
+        }
+        NativeDrawBuilders.QueueSprite(memory, x, y, width, height, tint,
+            memory.ReadU8(template), memory.ReadU8(template + 1), memory.ReadU16(template + 2),
+            hud: (int)cpu.A1, offsetX: position.X, offsetY: position.Y);
         cpu.V0 = (uint)height << 16 | unchecked((uint)(int)(short)width);
         cpu.V1 = (uint)(short)width;
     }
 
-    public static void TachNeedle(CpuContext cpu, IMemory memory)
+    private static Vector2? MarkerCenter(CpuContext cpu, IMemory memory)
     {
-        int dx = (int)cpu.S7, dy = (int)cpu.S4, angle = (int)cpu.FP;
-        uint tint = memory.ReadU32(cpu.SP + 0x28), dial = cpu.S0;
-        int x = UiRules.Needle((int)memory.ReadU32(cpu.SP + 0x1c), true);
-        int y = UiRules.Needle((int)memory.ReadU32(cpu.SP + 0x18), true);
-        var (x1, y1) = NeedleBase(cpu, memory, UiRules.NeedleBaseAngle(angle, false));
-        var (x2, y2) = NeedleBase(cpu, memory, UiRules.NeedleBaseAngle(angle, true));
-        var transparent = new PrimFlags { SemiTrans = true };
-
-        TryRecord(NativeDraw.Triangle(NativeDrawBuilders.Vertex(x, y, tint),
-            NativeDrawBuilders.Vertex(x1, y1, tint), NativeDrawBuilders.Vertex(x2, y2, tint), default));
-        uint lineTint = UiRules.NeedleHighlight(tint);
-        TryRecord(NativeDraw.Line(NativeDrawBuilders.Vertex(14 - dx, 14 - dy, lineTint),
-            NativeDrawBuilders.Vertex(x, y, lineTint), transparent));
-        TryRecord(NativeDraw.Triangle(NativeDrawBuilders.Vertex(x, y + 2, 0),
-            NativeDrawBuilders.Vertex(x1, y1 + 2, 0), NativeDrawBuilders.Vertex(x2, y2 + 2, 0), default));
-        NativeDrawBuilders.QueueSprite(memory, 0, 0, 28, 28, 0x808080, (byte)dial, (byte)(dial >> 8), (ushort)(dial >> 16));
+        // These four draw sites iterate different vehicle lists. Keep their
+        // original color, visibility and ordering, replacing only the origin.
+        if (capturing == null) return null;
+        if (cpu.RA is 0x800d7ca4 or 0x800d7de0)
+            return capturing.Radar.Project(memory, memory.ReadU32(cpu.S1), cpu.S6);
+        if (cpu.RA is not (0x800d6900 or 0x800d6b4c) || capturing.Route.IsEmpty) return null;
+        uint car = memory.ReadU32(cpu.RA == 0x800d6900 ? cpu.S4 : cpu.S6);
+        if (car == 0) return null;
+        return HudMap.Marker(capturing.Route.Span, (short)memory.ReadU16(car + 8), capturing.Mirror);
     }
 
-    private static (int X, int Y) NeedleBase(CpuContext cpu, IMemory memory, int angle)
+    public static void TachNeedle(CpuContext cpu, IMemory memory)
+    {
+        int angle = (int)cpu.FP;
+        bool hd = HudArt.Enabled;
+        uint tint = memory.ReadU32(cpu.SP + 0x28), dial = cpu.S0;
+        // Save the fixed-point direction before the two base calculations
+        // overwrite it. The dial crop and pointer must move together.
+        int cos = (int)memory.ReadU32(cpu.SP + 0x1c), sin = (int)memory.ReadU32(cpu.SP + 0x18);
+        float dx = hd ? 29f * cos / 65536 : (int)cpu.S7, dy = hd ? 29f * sin / 65536 : (int)cpu.S4;
+        float x = hd ? 14 + 10f * cos / 65536 : UiRules.Needle(cos, true);
+        float y = hd ? 14 + 10f * sin / 65536 : UiRules.Needle(sin, true);
+        var (x1, y1) = NeedleBase(cpu, memory, UiRules.NeedleBaseAngle(angle, false), hd);
+        var (x2, y2) = NeedleBase(cpu, memory, UiRules.NeedleBaseAngle(angle, true), hd);
+        var transparent = new PrimFlags { SemiTrans = true };
+        static HleVertex Point(float x, float y, uint color) => new()
+        {
+            X = x, Y = y, Z = 1, R = (byte)color, G = (byte)(color >> 8), B = (byte)(color >> 16)
+        };
+        TryRecord(NativeDraw.Triangle(Point(x, y, tint), Point(x1, y1, tint), Point(x2, y2, tint), default));
+        uint lineTint = UiRules.NeedleHighlight(tint);
+        TryRecord(NativeDraw.Line(Point(14 - dx, 14 - dy, lineTint), Point(x, y, lineTint), transparent));
+        TryRecord(NativeDraw.Triangle(Point(x, y + 2, 0), Point(x1, y1 + 2, 0), Point(x2, y2 + 2, 0), default));
+        if (hd)
+        {
+            float u = (29f + dx) / 86, v = (29f + dy) / 86;
+            var rect = new HleRect
+            {
+                W = 28, H = 28, U = (byte)dial, V = (byte)(dial >> 8), R = 128, G = 128, B = 128,
+                AtlasWindow = new(u, v, u + 28f / 86, v + 28f / 86)
+            };
+            TryRecord(new NativeDraw(rect, new PrimFlags { Textured = true, SemiTrans = true, Atlas = HudDial.Atlas, Clut = (ushort)(dial >> 16) },
+                RaceHud.NativeAnchor));
+        }
+        else NativeDrawBuilders.QueueSprite(memory, 0, 0, 28, 28, 0x808080, (byte)dial, (byte)(dial >> 8), (ushort)(dial >> 16));
+    }
+
+    private static (float X, float Y) NeedleBase(CpuContext cpu, IMemory memory, int angle, bool hd)
     {
         uint sin = cpu.SP + 0x18, cos = cpu.SP + 0x1c;
         cpu.A0 = (uint)angle;
         cpu.A1 = sin;
         cpu.A2 = cos;
         Game.fixedsincos(cpu, memory);
-        return (UiRules.Needle((int)memory.ReadU32(cos), false),
-                UiRules.Needle((int)memory.ReadU32(sin), false));
+        float Scale(int value) => hd ? 14 - 32f * value / 65536 : UiRules.Needle(value, false);
+        return (Scale((int)memory.ReadU32(cos)), Scale((int)memory.ReadU32(sin)));
     }
 
 }

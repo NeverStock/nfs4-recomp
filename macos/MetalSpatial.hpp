@@ -1,7 +1,7 @@
 #pragma once
 #import <MetalFX/MetalFX.h>
 
-// The input is the finished, display-encoded race image. Keep the original
+// The input is the display-encoded world before HUD composition. Keep the original
 // texture intact for VRAM readback, and let the UI pass handle Display P3.
 struct MetalSpatial {
     id<MTLFXSpatialScaler> scaler;

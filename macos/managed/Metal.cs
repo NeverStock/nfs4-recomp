@@ -23,7 +23,7 @@ internal static unsafe class Metal
         uint palette, uint previous, void* vertices, int count, void* uniforms, int* edges, int edgeCount,
         int x, int y, int w, int h, int depth, int owner, int decal, int wheel, int reset, void* passes, int passCount, uint vehicle, int hud);
     [DllImport(Lib)] internal static extern uint metal_buffer(void* data, int size);
-    [DllImport(Lib)] internal static extern void metal_scene(uint target, int x, int y, int w, int h, uint* lights, int count, int reverse, void* camera);
+    [DllImport(Lib)] internal static extern void metal_scene(uint target, int x, int y, int w, int h, uint* lights, int count, int reverse, int fx, void* camera);
     [DllImport(Lib)] internal static extern void metal_mesh(uint atlas, uint vertices, uint indices, uint offset, uint first, uint count, int light, int flags, void* uniforms);
     [DllImport(Lib)] internal static extern void metal_display(uint src, uint dst, int x, int y, int w, int h, int mode);
     internal static uint RaceTexture;

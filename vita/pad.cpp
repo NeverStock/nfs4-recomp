@@ -3,6 +3,7 @@
 #include "simulation_loop.hpp"
 #endif
 #include "controls.hpp"
+#include "driving_controls.hpp"
 #include "pause_slider.hpp"
 #include "../shared/graphics/ui_rules.hpp"
 #include "lan.hpp"
@@ -120,6 +121,21 @@ void observe_barrier(Memory& m,u32 owner){
 static PauseInput pause_input{};
 int pause_cursor_step(int delta){return nfs4::graphics::UiRules::PauseStep(delta);}
 static bool pause_active=false;
+static bool scripted_pad=false;
+DrivingControls DrivingControls::capture(Memory& m){
+#ifdef __SWITCH__
+    constexpr bool on_switch=true;
+#else
+    constexpr bool on_switch=false;
+#endif
+    // Mode 2 is replay playback. Scripted tests use classic pad recordings.
+    const bool active=nfs4::graphics::driving.modern&&Display_RaceActive&&
+                      !pause_active&&!scripted_pad&&m.ReadU32(0x8013e6d8)!=2;
+    static u16 consumed=0;
+    DrivingControls drive{active,on_switch,u16(~pad_sample(0).buttons)};
+    drive.filter_chords(consumed,active&&m.ReadU32(map+45*4)!=0);
+    return drive;
+}
 void reset_pause_input(){pause_input={};pause_active=false;}
 static void sample_pause_input(u16 buttons){
     if(pause_active)pause_input.sample(~buttons&0xf0u,vblank_count());
@@ -904,7 +920,8 @@ void refresh_pad(Memory& m) {
 #else
     constexpr bool cancelled=false;
 #endif
-    if(!cancelled && race_test_enabled()){
+    scripted_pad=!cancelled&&race_test_enabled();
+    if(scripted_pad){
         PadSample pad;
 #ifdef NFS4_DIRECT_DRAWS
         // The first menu can already accept Start on a blank card.

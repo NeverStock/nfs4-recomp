@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3
+
+- Add independent gamepad layout and starting camera options on all five platforms. Classic controls and the original camera remain the defaults.
+- Add an optional HD interface on Windows, Linux and macOS, with sharper menus, race instruments, maps and replay controls. Button prompts follow the active keyboard or controller.
+- Keep the HUD steady during race upscaling on supported desktop renderers, including MetalFX frame generation. Fix a brief glitch in the trophy animation when switching events at high refresh rates.
+- Add optional Bilinear, Bicubic and FSR 1 race upscaling on Nintendo Switch with four quality settings and a native 720p HUD.
+
+See the [release notes](packaging/releases/v0.2.3.md) for the new controls, settings and downloads.
+
 ## 0.2.2
 
 - Restore controller vibration in races and in the controller setup preview on all five platforms.

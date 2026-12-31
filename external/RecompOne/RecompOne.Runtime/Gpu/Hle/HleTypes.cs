@@ -26,6 +26,9 @@ public struct HleVertex
 public struct PrimFlags
 {
     public bool Textured, SemiTrans, RawTexture, Gouraud;
+    public bool FontGlyph;
+    public GlyphAtlas? Atlas;
+    public int Cell;
     public ushort TPage;
     public ushort Clut;
     public int OtIndex;
@@ -51,8 +54,14 @@ public struct PrimFlags
     public readonly int BlendMode => Additive ? 1 : (TPage >> 5) & 3;
 }
 
+// Cells contain either a font coverage mask or premultiplied RGBA artwork.
+// Both layouts reserve two texels around each cell for bilinear sampling.
+public sealed record GlyphAtlas(int Columns, int Rows, int CellSize, Func<byte[]> Rasterize, bool AlwaysVisible = false);
+
 public struct HleRect
 {
+    // Optional normalized crop within the cell, used for moving instruments.
+    public Vector4 AtlasWindow;
     public float X, Y;
     public int W, H;
     public short U, V;

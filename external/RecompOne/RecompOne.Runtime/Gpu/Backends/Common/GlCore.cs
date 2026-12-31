@@ -47,8 +47,16 @@ public sealed partial class GlCore : IGpuBackend
     private readonly Dictionary<uint, int> _ownerIds = new();
     private bool _kSurfaceDecal, _kWheel;
     private int _uDepthEnabled, _uLayerSlack, _uTrueColor;
+    public static volatile bool ModernInterface = true;
     public static volatile bool SmoothInterface = true;
-    private const int FilterColor = 0, FilterCutout = 1, FilterUi = 2, FilterHighlight = 3;
+    private static volatile bool _hdInterface = true;
+    public static bool HdInterface
+    {
+        get => ModernInterface && _hdInterface;
+        set => _hdInterface = value;
+    }
+    private const int FilterColor = 0, FilterCutout = 1, FilterUi = 2, FilterHighlight = 3, FilterHdUi = 4, FilterGlyph = 5, FilterOutline = 6, FilterArtwork = 7;
+    private readonly Dictionary<GlyphAtlas, int> _fonts = new();
     private int _uPageFilter, _kPageFilter;
     
     public void AdvanceFrame()
@@ -250,7 +258,7 @@ public sealed partial class GlCore : IGpuBackend
         _kClipY1 = 511;
         Ready = true;
         InitIndexedScenes();
-        if (!_legacy && OperatingSystem.IsWindows()) _upscale = new(_gl, _presentVao);
+        if (!_legacy && OperatingSystem.IsWindows()) _upscale = new(_gl, _presentVao, _progPresent);
     }
 
     public void SetDrawEnv(in HleDrawEnv env)
@@ -276,15 +284,18 @@ public sealed partial class GlCore : IGpuBackend
             _clsClipY1 == _env.ClipY1 && _clsVersion == GpuHle.ViewVersion)
         {
             if (_clsResult != null) _clsResult.Stamp = ++_rtStamp;
-            return _clsResult;
         }
-
-        _clsClipX0 = _env.ClipX0;
-        _clsClipY0 = _env.ClipY0;
-        _clsClipX1 = _env.ClipX1;
-        _clsClipY1 = _env.ClipY1;
-        _clsVersion = GpuHle.ViewVersion;
-        _clsResult = ClassifySlow();
+        else
+        {
+            _clsClipX0 = _env.ClipX0;
+            _clsClipY0 = _env.ClipY0;
+            _clsClipX1 = _env.ClipX1;
+            _clsClipY1 = _env.ClipY1;
+            _clsVersion = GpuHle.ViewVersion;
+            _clsResult = ClassifySlow();
+        }
+        // The first draw into an uploaded page can add subpixel detail.
+        if (_clsResult != null) _clsResult.UploadOnly = false;
         return _clsResult;
     }
 
@@ -393,6 +404,7 @@ public sealed partial class GlCore : IGpuBackend
 
     private void SyncRtFromVram(GlDisplayRt rt, int rx, int ry, int rw, int rh)
     {
+        _upscale?.InvalidatePage(rt, rt.Covers(rx, ry, rx + rw - 1, ry + rh - 1));
         int x0 = Math.Max(rx, rt.X), y0 = Math.Max(ry, rt.Y);
         int x1 = Math.Min(rx + rw, rt.X + rt.W), y1 = Math.Min(ry + rh, rt.Y + rt.H);
         if (x0 >= x1 || y0 >= y1) return;
@@ -413,11 +425,17 @@ public sealed partial class GlCore : IGpuBackend
                 Writeback(rt);
     }
 
-    private void SyncRtsFromVram(int x, int y, int w, int h)
+    private void SyncRtsFromVram(int x, int y, int w, int h, bool upload)
     {
         foreach (var rt in _rts)
-            if (rt != null && rt.Intersects(x, y, w, h))
-                SyncRtFromVram(rt, x, y, w, h);
+        {
+            if (rt == null || !rt.Intersects(x, y, w, h)) continue;
+            // A loading image replaces the whole menu page, then updates
+            // its caption and progress bar in small strips. A VRAM copy,
+            // unlike those uploads, may carry high-resolution geometry.
+            rt.UploadOnly = upload && (rt.UploadOnly || rt.Covers(x, y, x + w - 1, y + h - 1));
+            SyncRtFromVram(rt, x, y, w, h);
+        }
     }
 
     private void CheckTextureFeedback(in PrimFlags f)
@@ -466,14 +484,30 @@ public sealed partial class GlCore : IGpuBackend
         if (Display.SeparateFrontEnd && f.Textured && !f.UseImage && f.Dissolve.Image == null &&
             (_env.FitHud || !Display.RaceActive))
         {
-            if (!Display.RaceActive && _env.MenuModelFrame && transparent && blend is 1 or 3)
+            // Dealer confirmations and help text use the same additive
+            // blend as the car glints behind them. Classify explicit HD
+            // interface tiles first, retaining the original material rules.
+            bool hdTile = screenTile && SmoothInterface && HdInterface && (f.FontGlyph || f.Atlas != null);
+            if (!hdTile && !Display.RaceActive && _env.MenuModelFrame && transparent && blend is 1 or 3)
                 filter = FilterHighlight;
             else if (screenTile && !SmoothInterface)
                 filter = FilterUi;
+            else if (screenTile && HdInterface && _pendingRepTex == 0 && _pendingRepClut == 0 &&
+                     (f.TPage & 0x180) < 0x100)
+                filter = f.FontGlyph && (f.TPage & 0x180) == 0 ? FilterGlyph : FilterHdUi;
         }
         // Only a depth writer needs binary coverage. Preserve filtered
         // coverage on the keyed skyline where sky colour is already present.
         else if (worldPolygon && useDepth && Display.RaceActive && !_env.FitHud && !transparent) filter = FilterCutout;
+        if (f.Atlas is { } font && (font.AlwaysVisible || filter == FilterGlyph || (filter == FilterHdUi && !f.FontGlyph)))
+        {
+            if (!_fonts.TryGetValue(font, out image))
+            {
+                image = RegisterImage(font.Rasterize(), font.Columns * font.CellSize, font.Rows * font.CellSize);
+                _fonts.Add(font, image);
+            }
+            filter = f.FontGlyph ? FilterOutline : FilterArtwork;
+        }
         if (!useDepth) owner = 0;
         float ratio = target != null ? Display.RaceAspect / GpuHle.BaseAspect : 1f;
         // Preserve vertical world FOV in portrait. The HUD always fits inside the visible canvas.
@@ -839,9 +873,38 @@ public sealed partial class GlCore : IGpuBackend
         // must pass the actual body depth even when the stencil owner matches.
         Begin(f, 3, depth, owner, decal, worldPolygon: true, screenTile: screenTile,
             wheel: owner != 0 && a.ModelPart is >= 48 and <= 57);
+        if (_kPageFilter == FilterArtwork)
+        {
+            // Preserve the quad's vertex shading, UV orientation and page.
+            // Each triangle spans the full tile, even on a mirrored course.
+            var cell = CellBounds(f);
+            float left = MathF.Min(a.U, MathF.Min(b.U, c.U));
+            float top = MathF.Min(a.V, MathF.Min(b.V, c.V));
+            _verts[_count++] = TileVertex(a, f, cell, left, top);
+            _verts[_count++] = TileVertex(b, f, cell, left, top);
+            _verts[_count++] = TileVertex(c, f, cell, left, top);
+            return;
+        }
         _verts[_count++] = V(a, f, dith, du, dv, slopeOffset);
         _verts[_count++] = V(b, f, dith, du, dv, slopeOffset);
         _verts[_count++] = V(c, f, dith, du, dv, slopeOffset);
+    }
+
+    private static System.Numerics.Vector4 CellBounds(in PrimFlags f)
+    {
+        var atlas = f.Atlas!;
+        float x = f.Cell % atlas.Columns, y = f.Cell / atlas.Columns;
+        float pad = 2f / atlas.CellSize;
+        return new((x + pad) / atlas.Columns, (y + pad) / atlas.Rows,
+            (x + 1 - pad) / atlas.Columns, (y + 1 - pad) / atlas.Rows);
+    }
+
+    private GlVertex TileVertex(in HleVertex v, in PrimFlags f, System.Numerics.Vector4 bounds, float left, float top)
+    {
+        var result = V(v, f, false);
+        result.U = v.U == left ? bounds.X : bounds.Z;
+        result.V = v.V == top ? bounds.Y : bounds.W;
+        return result;
     }
 
     public void DrawRect(in HleRect r, in PrimFlags f)
@@ -861,7 +924,16 @@ public sealed partial class GlCore : IGpuBackend
         var c = new HleVertex { X = r.X, Y = r.Y + r.H, R = r.R, G = r.G, B = r.B, U = r.U, V = (short)(r.V + r.H) };
         var d = new HleVertex
             { X = r.X + r.W, Y = r.Y + r.H, R = r.R, G = r.G, B = r.B, U = (short)(r.U + r.W), V = (short)(r.V + r.H) };
-        if (!f.UseImage && _pendingRepTex == 0)
+        if (_kPageFilter is FilterOutline or FilterArtwork)
+        {
+            var cell = CellBounds(f);
+            var window = r.AtlasWindow == default ? new System.Numerics.Vector4(0, 0, 1, 1) : r.AtlasWindow;
+            a.U = c.U = float.Lerp(cell.X, cell.Z, window.X);
+            b.U = d.U = float.Lerp(cell.X, cell.Z, window.Z);
+            a.V = b.V = float.Lerp(cell.Y, cell.W, window.Y);
+            c.V = d.V = float.Lerp(cell.Y, cell.W, window.W);
+        }
+        else if (!f.UseImage && _pendingRepTex == 0)
         {
             a.U -= .5f; b.U -= .5f; c.U -= .5f; d.U -= .5f;
             a.V -= .5f; b.V -= .5f; c.V -= .5f; d.V -= .5f;
@@ -973,8 +1045,10 @@ public sealed partial class GlCore : IGpuBackend
             if (rt == null || !rt.Intersects(x, y, w, h)) continue;
             if (rt.Covers(x, y, x + w - 1, y + h - 1))
             {
+                _upscale?.InvalidatePage(rt, full: true);
                 FillRtFull(rt, color15);
                 rt.MenuModelFrame = false;
+                rt.UploadOnly = false;
                 rt.Dirty = false;
                 rt.LastDrawFrame = _frame;
             }
@@ -1047,7 +1121,7 @@ public sealed partial class GlCore : IGpuBackend
         WritebackDirtyIntersecting(sx, sy, w, h);
         _vram.CopyRect(sx, sy, dx, dy, w, h);
         InvalidateResolvedMaterials(dx, dy, w, h);
-        SyncRtsFromVram(dx, dy, w, h);
+        SyncRtsFromVram(dx, dy, w, h, upload: false);
     }
 
     public void WriteVram(int x, int y, int w, int h, ReadOnlySpan<ushort> px)
@@ -1055,7 +1129,7 @@ public sealed partial class GlCore : IGpuBackend
         Flush();
         _vram.WriteRect(x, y, w, h, px);
         InvalidateResolvedMaterials(x, y, w, h);
-        SyncRtsFromVram(x, y, w, h);
+        SyncRtsFromVram(x, y, w, h, upload: true);
     }
 
     // The Metal adaptation reuses this class without an OpenGL context.
@@ -1132,7 +1206,7 @@ public sealed partial class GlCore : IGpuBackend
         {
             _gl.BindFramebuffer(FramebufferTarget.Framebuffer, rt.Fbo);
             _gl.Viewport(0, 0, (uint)rt.TexW, (uint)rt.TexH);
-            if (_kHud) _upscale?.BeforeHud(rt);
+            if (_kHud && !_kDepth && !rt.MenuModelFrame) _upscale?.BeforeHud(rt);
             destTex = rt.Tex;
         }
 
@@ -1446,6 +1520,8 @@ public sealed partial class GlCore : IGpuBackend
         if (ownerId == 0)
         {
             _gl.DrawArrays(PrimitiveType.Triangles, first, count);
+            if (_kHud && !_kDepth && _kTarget is { MenuModelFrame: false } rt)
+                _upscale?.DrawHud(rt, first, count);
             return;
         }
         if (transparent)
@@ -1552,7 +1628,12 @@ public sealed partial class GlCore : IGpuBackend
             aspect = !race ? GpuHle.BaseAspect : _lastSceneAspect > 0 ? _lastSceneAspect : Display.ViewportAspect;
         // VRAM stores the scaled writeback too. A missing separate target
         // must not downgrade the first race page to the logical resolution.
-        bool preserveGeometry = race || (src != null && (!Display.AdaptiveCamera || src.MenuModelFrame));
+        // Resolve uploaded bitmaps at their logical size so the final linear
+        // sampler blends adjacent pixels, not repeated copies of one pixel.
+        // Keep the full internal resolution for drawn HD menus and race HUDs.
+        bool smoothBitmap = SmoothInterface && src is { UploadOnly: true };
+        bool preserveGeometry = race || (src != null && !smoothBitmap &&
+            (!Display.AdaptiveCamera || src.MenuModelFrame || (SmoothInterface && HdInterface)));
         var presentScale = !rgb24 && preserveGeometry ? GlVram.Scale : 1;
         var fbW = w1x * presentScale;
         var fbH = h1x * presentScale;
@@ -1568,11 +1649,10 @@ public sealed partial class GlCore : IGpuBackend
         int aa = race && src != null ? Host.HostWindow.GraphicsOptions.RaceAA : 0;
         int upscale = _upscale != null && race && src != null
             ? Host.HostWindow.GraphicsOptions.RaceUpscaler : 0;
-        // The temporal input pass performs its own resolve before HUD
-        // composition. Skip the full-size RGB/FXAA pass on success.
-        if (upscale >= 2)
+        // Both upscalers resolve the scene before compositing the HUD.
+        if (upscale != 0)
         {
-            uint resolved = _upscale!.Resolve(upscale, src!, dispX, dispY, 0, ref fbW, ref fbH, aspect, outW, outH, aa);
+            uint resolved = _upscale!.Resolve(upscale, src!, dispX, dispY, _presentTex, ref fbW, ref fbH, aspect, outW, outH, aa);
             if (resolved != 0)
             {
                 uint processed = ApplyPostFx(resolved, fbW, fbH);
@@ -1582,7 +1662,7 @@ public sealed partial class GlCore : IGpuBackend
             _gl.BindFramebuffer(FramebufferTarget.Framebuffer, _presentFbo);
             _gl.Viewport(0, 0, (uint)fbW, (uint)fbH);
         }
-        else if (upscale == 0) _upscale?.Idle();
+        else _upscale?.Idle();
 
         _gl.UseProgram(rgb24 ? _progPresent24 : _progPresent);
         _gl.BindVertexArray(_presentVao);
@@ -1620,10 +1700,7 @@ public sealed partial class GlCore : IGpuBackend
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)GLEnum.Nearest);
             _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)GLEnum.Nearest);
         }
-        uint input = _presentTex;
-        if (upscale == 1)
-            input = _upscale!.Resolve(upscale, src!, dispX, dispY, input, ref fbW, ref fbH, aspect, outW, outH, aa);
-        var outTex = ApplyPostFx(input, fbW, fbH);
+        var outTex = ApplyPostFx(_presentTex, fbW, fbH);
 
         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
         return (outTex, fbW, fbH, aspect);

@@ -10,7 +10,7 @@ internal static class GlShaders
         uniform float uPreviousWeight;
         uniform vec4 uInsetBounds;
         uniform int uPageFilter;
-        vec4 pageTap(vec2 coord, out float coverage) {
+        vec4 pageTap(vec2 coord, out float coverage, float detail) {
             coord = clamp(coord, vUvBounds.xy, vUvBounds.zw);
             vec2 lo = floor(coord), hi = min(lo + 1.0, vUvBounds.zw);
             vec2 f = fract(coord);
@@ -18,10 +18,124 @@ internal static class GlShaders
             vec4 tl = weighted(lo, a), tr = weighted(vec2(hi.x, lo.y), b);
             vec4 bl = weighted(vec2(lo.x, hi.y), c), br = weighted(hi, d);
             coverage = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-            return mix(mix(tl, tr, f.x), mix(bl, br, f.x), f.y);
+            vec4 color = mix(mix(tl, tr, f.x), mix(bl, br, f.x), f.y);
+            if (detail > 0.0) {
+                // Reweight all channels, blend and key coverage together.
+                vec4 alpha = vec4(a, b, c, d);
+                vec4 diff = abs(alpha-coverage);
+                diff = max(diff, abs(vec4(tl.r, tr.r, bl.r, br.r)-color.r));
+                diff = max(diff, abs(vec4(tl.g, tr.g, bl.g, br.g)-color.g));
+                diff = max(diff, abs(vec4(tl.b, tr.b, bl.b, br.b)-color.b));
+                vec4 w = vec4(1.0-f.x, f.x, 1.0-f.x, f.x)*vec4(1.0-f.y, 1.0-f.y, f.y, f.y);
+                w /= 1.0 + (6.0*detail)*diff*diff;
+                w /= dot(w, vec4(1.0));
+                coverage = dot(alpha, w);
+                color = tl*w.x + tr*w.y + bl*w.z + br*w.w;
+            }
+            return color;
+        }
+        vec4 pageTap(vec2 coord, out float coverage) {
+            return pageTap(coord, coverage, 0.0);
+        }
+        // Smooth the silhouette of small sprites with a cubic B-spline.
+        // Similarity to the bilinear sample keeps adjacent colors separate.
+        vec4 iconSample(float footprint, out float coverage) {
+            vec2 p = clamp(vUV, vUvBounds.xy, vUvBounds.zw);
+            vec4 reference = pageTap(p, coverage);
+            vec2 t = fract(p), s = 1.0-t;
+            vec2 a = s*s*s/6.0, b = t*t*t/6.0;
+            vec4 wx = vec4(a.x, s.x-2.0*a.x+b.x, t.x-2.0*b.x+a.x, b.x);
+            vec4 wy = vec4(a.y, s.y-2.0*a.y+b.y, t.y-2.0*b.y+a.y, b.y);
+            vec4 sum = vec4(0.0);
+            float total = 0.0, alpha = 0.0;
+            for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 4; ++i) {
+                float c;
+                vec2 at = floor(p) + vec2(i-1, j-1);
+                vec4 v = weighted(clamp(at, vUvBounds.xy, vUvBounds.zw), c);
+                vec3 d = abs(v.rgb-reference.rgb);
+                float diff = max(max(d.r, d.g), max(d.b, abs(c-coverage)));
+                float w = wx[i]*wy[j]/(1.0+13.0*diff*diff);
+                sum += w*v;
+                alpha += w*c;
+                total += w;
+            }
+            float amount = 1.0-smoothstep(0.1, 1.0, footprint);
+            coverage = mix(coverage, alpha/total, amount);
+            return mix(reference, sum/total, amount);
+        }
+        // Work from the stored mask before the palette reduces the number
+        // of levels. Fetch the game-selected ink separately for each draw.
+        vec4 glyphInk(int index) {
+            #if __VERSION__ >= 130
+            return fetch(clutBase + ivec2(index, 0));
+            #else
+            return fetch(vClutBase + vec2(float(index), 0.0));
+            #endif
+        }
+        float glyphLevel(vec2 p) {
+            p = clamp(p, vUvBounds.xy, vUvBounds.zw);
+            #if __VERSION__ >= 130
+            ivec2 uv = ((ivec2(p) & uTexWindow.xy) | uTexWindow.zw) & 255;
+            int word = fetch16(pageBase + ivec2(uv.x >> 2, uv.y));
+            return float((word >> ((uv.x & 3) * 4)) & 15) / 15.0;
+            #else
+            vec2 uv = windowUv(p);
+            float word = fetch16(vPageBase + vec2(floor(uv.x / 4.0), uv.y));
+            return mod(floor(word / exp2(4.0 * mod(uv.x, 4.0))), 16.0) / 15.0;
+            #endif
+        }
+        vec4 cubic(float t) {
+            float s = 1.0 - t;
+            float a = s*s*(s/12.0 - t/4.0), b = t*t*(t/12.0 - s/4.0);
+            return vec4(a, s-2.0*a+b, t-2.0*b+a, b);
+        }
+        float glyphMask(float midpoint, float footprint) {
+            vec2 uv = clamp(vUV, vUvBounds.xy, vUvBounds.zw);
+            vec4 wx = cubic(fract(uv.x)), wy = cubic(fract(uv.y));
+            vec2 p = floor(uv) - 1.0;
+            float sum = 0.0;
+            for (int j = 0; j < 4; ++j) {
+                vec4 row = vec4(glyphLevel(p), glyphLevel(p+vec2(1,0)),
+                                glyphLevel(p+vec2(2,0)), glyphLevel(p+vec2(3,0)));
+                sum += wy[j] * dot(wx, row);
+                p.y += 1.0;
+            }
+            float width = 0.13 + 0.36 * sqrt(footprint);
+            return smoothstep(midpoint-width, midpoint+width, sum);
+        }
+        vec4 atlasTap(vec2 uv) {
+            #if __VERSION__ >= 130
+            return texture(uExtTex, uv);
+            #else
+            return texture2D(uExtTex, uv);
+            #endif
         }
         vec4 samplePage(out float coverage) {
             vec2 dx = dFdx(vUV), dy = dFdy(vUV);
+            if (uPageFilter == 6 || uPageFilter == 7) {
+                vec2 a = dx * 0.25, b = dy * 0.25;
+                vec4 tile = 0.25 * (atlasTap(vUV-a-b) + atlasTap(vUV+a-b)
+                                  + atlasTap(vUV-a+b) + atlasTap(vUV+a+b));
+                coverage = tile.a;
+                if (uPageFilter == 7) {
+                    vec3 art = tile.rgb / max(tile.a, 0.00001);
+                    return vec4(clamp(art * vColor.rgb * (255.0 / 128.0), 0.0, 1.0), 0.0);
+                }
+                vec4 ink = glyphInk(15);
+                if (all(equal(ink, vec4(0.0)))) coverage = 0.0;
+                vec3 rgb = clamp(ink.rgb * vColor.rgb * (255.0 / 128.0), 0.0, 1.0);
+                #if __VERSION__ >= 130
+                vec4 factors = ink.a > 0.5 ? uBlend : uBlendOpaque;
+                return vec4(rgb * factors.rgb, factors.a);
+                #else
+                if (uSemiTrans * ink.a > 0.5) {
+                    vec3 dst = texture2D(uDest, gl_FragCoord.xy / uDestSize).rgb;
+                    rgb = clamp(blendWith(rgb, dst), 0.0, 1.0);
+                }
+                return vec4(rgb, ink.a);
+                #endif
+            }
             float footprint = max(dot(dx, dx), dot(dy, dy));
             vec4 color;
             // Nearest magnification keeps small HUD strokes and menu labels
@@ -37,7 +151,20 @@ internal static class GlShaders
                 color = pageTap(centre + sign(delta) * max(vec2(0.0),
                     (abs(delta) - 0.5) / width + 0.5), coverage);
             } else if (footprint <= 1.0) {
-                color = pageTap(vUV, coverage);
+                if (uPageFilter == 4 && footprint < 1.0 &&
+                    all(lessThan(vUvBounds.zw-vUvBounds.xy, vec2(64.0)))) {
+                    color = iconSample(footprint, coverage);
+                } else if (uPageFilter == 5 && footprint < 1.0) {
+                    vec4 ink = glyphInk(15);
+                    if (any(greaterThan(ink.rgb, vec3(0.0))) && ink.a < 0.5) {
+                        coverage = glyphMask(glyphInk(8).a > 0.5 ? 0.61 : 0.53, footprint);
+                        color = vec4(clamp(ink.rgb * vColor.rgb * (255.0 / 128.0), 0.0, 1.0), 0.0)*coverage;
+                    } else {
+                        color = pageTap(vUV, coverage);
+                    }
+                } else {
+                    color = pageTap(vUV, coverage, uPageFilter == 4 ? 1.0-footprint : 0.0);
+                }
             } else {
                 // Integrate along both pixel axes on receding roads and oblique walls.
                 dx *= 0.25 * min(1.0, 16.0 / max(length(dx), 1.0));
@@ -398,7 +525,7 @@ internal static class GlShaders
                                      vec4 texel = samplePage(coverage);
                                      if (coverage <= 0.001) discard;
                                      float nearestCoverage;
-                                     vec4 nearest = decoded(clamp(floor(vUV + 0.5), vUvBounds.xy, vUvBounds.zw), nearestCoverage);
+                                     vec4 nearest = uPageFilter == 7 ? texel : uPageFilter == 6 ? glyphInk(15) : decoded(clamp(floor(vUV + 0.5), vUvBounds.xy, vUvBounds.zw), nearestCoverage);
                                      vec3 rgb = texel.rgb;
                                      float stp = nearest.a;
                                      FragColor = vec4(rgb, max(stp, uSetMask));
@@ -612,13 +739,17 @@ internal static class GlShaders
                                         return dst + src * 0.25;
                                     }
 
-                                    vec4 decoded(vec2 p, out float covered) {
+                                    vec2 windowUv(vec2 p) {
                                         vec2 uv = mod(p, 256.0);
                                         for (int i = 3; i < 8; i++) {
                                             float bit = exp2(float(i));
                                             vec2 masked = 1.0 - mod(floor(uTexWindow.xy / bit), 2.0);
                                             uv += masked * (mod(floor(uTexWindow.zw / bit), 2.0) - mod(floor(uv / bit), 2.0)) * bit;
                                         }
+                                        return uv;
+                                    }
+                                    vec4 decoded(vec2 p, out float covered) {
+                                        vec2 uv = windowUv(p);
                                         vec4 texel;
                                         if (vTexMode < 0.5) {
                                             float s = fetch16(vec2(vPageBase.x + floor(uv.x / 4.0), vPageBase.y + uv.y));

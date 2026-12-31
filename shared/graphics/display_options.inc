@@ -1,4 +1,4 @@
-// Included once by each handheld launcher. Keep display preferences separate from
+// Included once by each handheld launcher. Keep port preferences separate from
 // the two memory cards, including during an isolated automatic race.
 #include "display_options.hpp"
 #include <array>
@@ -67,6 +67,7 @@ void load_graphics(const char* path){
     config_path=path;
     display={};
     race_options={};
+    driving={};
     auto* f=std::fopen(path,"rb");
     if(!f&&errno==ENOENT)f=std::fopen((config_path+".bak").c_str(),"rb");
     if(!f)return;
@@ -87,6 +88,8 @@ void load_graphics(const char* path){
                 if(!std::strcmp(line,race_keys[i]))set_race_value(i,value);
         }
         if((*v!='1'&&*v!='0')||v[1])continue;
+        if(!std::strcmp(line,"modern_driving"))driving.modern=*v=='1';
+        if(!std::strcmp(line,"start_chase_camera"))driving.chase=*v=='1';
         for(const auto& item:options)
             if(!std::strcmp(item.key,line))display.*item.value=*v=='1';
     }
@@ -106,6 +109,8 @@ bool save_graphics(){
 #endif
     for(unsigned i=0;i<4;++i)
         if(std::fprintf(f,"%s=%u\n",race_keys[i],race_value(i))<0)ok=false;
+    if(std::fprintf(f,"modern_driving=%d\nstart_chase_camera=%d\n",
+                    int(driving.modern),int(driving.chase))<0)ok=false;
     if(std::fclose(f)!=0||!ok){std::remove(temp.c_str());return false;}
     if(std::rename(temp.c_str(),config_path.c_str())==0)return true;
     // Some SD filesystems require a vacant destination. Preserve the last
@@ -119,6 +124,11 @@ bool save_graphics(){
     std::rename(backup.c_str(),config_path.c_str());
     return false;
 }
+}
+
+void save_driving(){
+    if(!save_graphics())
+        nfs4vita::log_line("%s","Driving settings apply to this session only, graphics.cfg write failed");
 }
 
 unsigned graphics_options(int index,int delta,char (*rows)[32],unsigned capacity){

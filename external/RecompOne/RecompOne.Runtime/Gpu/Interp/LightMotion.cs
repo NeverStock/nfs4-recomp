@@ -10,6 +10,8 @@ internal sealed class LightMotion
 {
     private readonly Dictionary<(ulong, GraphOp), int> _parts = new();
 
+    internal bool IsEmpty => _parts.Count == 0;
+
     internal void Clear() => _parts.Clear();
 
     internal void Track(ulong key, GraphOp op, int slot)

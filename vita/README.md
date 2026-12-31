@@ -102,6 +102,28 @@ The direct build checks the translated LAN calls before compilation.
 To repeat that check, run `python vita/check_lan_hooks.py build/vita/generated`
 with the generated folder from the build you are testing.
 
+## Driving controls and start camera
+
+Open **Game Options → Driving**. Use Up and Down to select a setting,
+Left, Right or Cross to change it, and Triangle to go back. The game saves
+both choices independently in `ux0:data/nfs4hs/graphics.cfg`.
+
+- **Gamepad** defaults to **Classic**. Choose **Modern** for the race controls
+  below. The rear touch pad stays unused.
+- **Start View** defaults to **Original**. Choose **Chase** to start behind
+  the car after the introduction. You can still change views during the race.
+
+| Modern controls | Action |
+| --- | --- |
+| R / L | Accelerate / brake (hold after stopping to reverse in automatic) |
+| Cross / Circle | Handbrake / look behind |
+| Square / Triangle | Hold for police menu / change camera |
+| D-pad Up / Down | Shift up / down |
+| Square + Circle | Horn |
+
+In a police car, hold **Square** and press **D-pad Down** for backup,
+**Cross** for a roadblock or **Triangle** for a spike belt.
+
 ## Display
 
 In **Game Options → Display**, choose a row with Up or Down. Press

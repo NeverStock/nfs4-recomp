@@ -513,6 +513,20 @@ def capture_load_address(match):
     if target not in call: raise ValueError('Shadow load has different addresses: '+match[0])
     return '{ const u32 load_address = '+repeated+'; '+dest+' = '+call.replace(target,'(load_address)',1)+'; '+hook+'load_address, '+dest+'); }'
 
+def driving_controls(body):
+    # S2 advances before dispatch on some reads. Capture the original slot
+    # and let Input_Update keep ownership of edges and the replay buffer.
+    device='        nfs4_Device_Update__Fv(c, m);'
+    read='        c.A0 = mem.ReadU32(c.S2);'
+    dispatch='        Dispatcher_Call(c, m, c.V0);'
+    finish='        L8009DAD4: ;'
+    if any(body.count(a)!=n for a,n in ((device,1),(read,18),(dispatch,18),(finish,1))):
+        raise ValueError('Input_Update device or action layout changed')
+    body=body.replace(device,device+'\n        const auto drive=DrivingControls::capture(mem);\n        u32 drive_slot=0;')
+    body=body.replace(read,'        drive_slot=c.S2;\n'+read)
+    body=body.replace(dispatch,dispatch+'\n        c.V0=drive.button(mem,drive_slot,c.V0);')
+    return body.replace(finish,finish+'\n        drive.pedals(mem,c.FP,c.S4);')
+
 def vita_source(source):
     """Select non-desktop branches, including guards without an else."""
     parents = []
@@ -586,6 +600,7 @@ def translate(output,projected=False,direct=False,vehicle_jobs=False,independent
             body = body.replace('Display_MenuModelFrame = true;', 'Display_MenuModelFrame = true; ResetProjectionPass();')
             if vehicle_jobs and module=='nfs4':vehicle_sources[name]=body
             body = LOAD_SHADOW.sub(capture_load_address,body)
+            if module=='nfs4' and name=='Input_Update__Fv':body=driving_controls(body)
             if module=='nfs4' and name=='iSNDstreamreleasecallback':
                 body='        if(!can_release_stream(m,c.A0))return;\n'+body
             if direct and module=='nfs4' and name=='iSNDpacketserve':
@@ -930,6 +945,16 @@ def translate(output,projected=False,direct=False,vehicle_jobs=False,independent
                 if original.count('mem.WriteU16(')!=9:raise ValueError('Flare matrix changed')
                 helper_definition+='void LightMatrixReference(Cpu& c,Memory& m){auto& mem=m;\n'+original+'}\n'
                 body=body[:start]+'        bool scalar_light_matrix(Cpu&,Memory&);\n        if(!scalar_light_matrix(c,m))LightMatrixReference(c,m);\n'+body[end:]
+            if module=='nfs4' and name=='Camera_UpdateAnimCam__Fi':
+                # Override only the handoff from the intro to live driving.
+                # The replay branch calls Camera_SetMode separately.
+                anchor='        c.RA = 0x80082B5Cu;'
+                if body.count(anchor)!=1 or 'c.A1 = mem.ReadU32((c.V0 + 0x478u));' not in body:
+                    raise ValueError('Race start camera selection changed')
+                body=body.replace(anchor,'''        if(apply_start_camera(mem,c.S0,c.V0+0x478u,c.A1)){
+            PgxpCpu_Invalidate(5);
+        }
+'''+anchor)
             if module=='nfs4' and name=='Math_fasttransmult__FP10matrixtdefN20' and projected:
                 start=body.index('        c.A0 = mem.ReadU32(c.T7);')
                 end=body.index('        { auto _v = c.T2; c.T2 = c.T2 + 0x4u;',start)
@@ -1637,6 +1662,8 @@ def translate(output,projected=False,direct=False,vehicle_jobs=False,independent
                     profile_header+='#include "register_span.hpp"\n'
                 profile_header+='#ifdef NFS4_VERIFY_SIMULATION\n#include "platform.hpp"\n#endif\n'
             if any('nfs4lan::' in f for f in functions[i:i+36]):profile_header+='#include "lan.hpp"\n'
+            if any('DrivingControls::capture(' in f for f in functions[i:i+36]):profile_header+='#include "driving_controls.hpp"\n'
+            if any('apply_start_camera(' in f for f in functions[i:i+36]):profile_header+='#include "race_camera.hpp"\n'
             write(path,'#include "game.hpp"\n'+profile_header+'#include <algorithm>\n#ifdef NFS4_PROJECTED_PRECISION\n#include "projection.hpp"\n#include "projected_cpu.hpp"\n#include "draw_packet.hpp"\n#endif\n#ifdef NFS4_PROFILE_FUNCTIONS\n#include "phase.hpp"\n#endif\nnamespace nfs4vita {\n'+
                   '\n'.join(functions[i:i+36])+'}\n')
             units.append(path)

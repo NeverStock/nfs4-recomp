@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+    <RuntimeDir>../../external/RecompOne/RecompOne.Runtime</RuntimeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../patches/Controllers/*.png" LogicalName="Controllers.%(Filename)%(Extension)" />
+    <Compile Include="../../patches/MenuFont.cs" Link="MenuFont.cs" />
+    <Compile Include="../../patches/RaceCamera.cs" Link="RaceCamera.cs" />
+    <Compile Include="../../patches/RaceControls.cs" Link="RaceControls.cs" />
+    <Compile Include="../../patches/HudArt.cs" Link="HudArt.cs" />
+    <Compile Include="../../patches/HudDial.cs" Link="HudDial.cs" />
+    <Compile Include="../../patches/HudLabels.cs" Link="HudLabels.cs" />
+    <Compile Include="../../patches/MenuArt.cs" Link="MenuArt.cs" />
+    <Compile Include="../../patches/HudExtras.cs" Link="HudExtras.cs" />
+    <Compile Include="../../patches/HudRadar.cs" Link="HudRadar.cs" />
+    <Compile Include="../../patches/HudMap.cs" Link="HudMap.cs" />
+    <Compile Include="../../patches/ButtonPrompts.cs" Link="ButtonPrompts.cs" />
+    <Compile Include="../../patches/ControllerArt.cs" Link="ControllerArt.cs" />
+    <Compile Include="../../patches/PromptArt.cs" Link="PromptArt.cs" />
+    <Compile Include="../../patches/PromptText.cs" Link="PromptText.cs" />
+    <ProjectReference Include="$(RuntimeDir)/RecompOne.Runtime.csproj" />
+  </ItemGroup>
+</Project>

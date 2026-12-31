@@ -63,6 +63,46 @@ public static partial class HostWindow
         public static int DrawDistance => Choice("DrawDistance", distances, 100);
         public static int FogDistance => Choice("FogDistance", fogDistances, 100);
         public static bool MaxRivals => ConfigManager.View.GetBool("MaxRivals", false);
+        public static bool ModernDriving => ConfigManager.View.GetBool(nameof(ModernDriving));
+        public static bool StartChaseCamera => ConfigManager.View.GetBool(nameof(StartChaseCamera));
+
+        private static void AddInterfaceSettings(List<Row> rows, int index)
+        {
+            bool modern = Hle.GlCore.ModernInterface;
+            int filter = !Hle.GlCore.SmoothInterface ? 0 : Hle.GlCore.HdInterface ? 2 : 1;
+            void Apply(bool enabled, int? choice = null)
+            {
+                var view = ConfigManager.View;
+                view.SetBool("ModernInterface", enabled);
+                // Switching styles alone restores the last filter used in each.
+                if (choice is int next)
+                {
+                    view.SetBool(enabled ? "SmoothInterface" : "ClassicSmoothInterface", next != 0);
+                    if (enabled) view.SetBool("HdInterface", next == 2);
+                }
+                DisplayModes.LoadInterface();
+            }
+
+            // The native display page has seven rows plus navigation. A
+            // second monitor can leave room for just one interface row.
+            // MetalFX is the first item on the separate Race Graphics page.
+            int displayRows = rows.Count - (rows.LastOrDefault()?.Label == "METALFX" ? 1 : 0);
+            if (displayRows + 2 > 7)
+            {
+                string[] styles = ["CLASSIC", "CLASSIC SMOOTH", "MODERN", "MODERN SMOOTH", "MODERN HD"];
+                int style = (modern ? 2 : 0) + filter;
+                rows.Insert(index, new("UI STYLE", styles[style], delta =>
+                {
+                    int next = (style + delta + styles.Length) % styles.Length;
+                    Apply(next >= 2, next >= 2 ? next - 2 : next);
+                }));
+                return;
+            }
+            rows.Insert(index, new("MODERN UI", modern ? "ON" : "OFF", _ => Apply(!modern)));
+            int count = modern ? 3 : 2;
+            rows.Insert(index + 1, new("SMOOTH UI", filter switch { 0 => "OFF", 1 => "ON", _ => "HD" },
+                delta => Apply(modern, (filter + delta + count) % count)));
+        }
 
         private static List<Row> Read()
         {
@@ -89,12 +129,9 @@ public static partial class HostWindow
                     FrameClock.Resync();
                 }));
             }
-            rows.Add(new("SMOOTH UI", Hle.GlCore.SmoothInterface ? "ON" : "OFF", _ =>
-            {
-                Hle.GlCore.SmoothInterface = !Hle.GlCore.SmoothInterface;
-                view.SetBool("SmoothInterface", Hle.GlCore.SmoothInterface);
-            }));
+            int interfaceIndex = rows.Count;
             AddPlatformSettings(rows);
+            AddInterfaceSettings(rows, interfaceIndex);
             // The optional upscaler precedes the four shared Race Graphics rows.
             int mask = RaceUpscalerMask;
             if (mask != 0)

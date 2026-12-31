@@ -1,4 +1,4 @@
-// check_surface_equivalence.py extracts the untextured path from primFS.
+// check_surface_equivalence.py extracts the untextured path from shadePrim.
 // Model its small Metal vector API with Clang, then compare a scalar reference.
 #include <algorithm>
 #include <cmath>
@@ -19,8 +19,9 @@ struct Fragment {float3 color;int page;float2 uv;};
 
 #define float2(...) pair_xy(__VA_ARGS__)
 #define float4(...) rgba(__VA_ARGS__)
+#include "metal_compose.inc"
 #define discard_fragment() return dst
-float4 evaluate(Fragment f,float2 dx,float2 dy,float4 dst,Uniforms u){
+float4 evaluate(Fragment f,float2 dx,float2 dy,float4 dst,Uniforms u,float4 &hud){
 #include "metal_lights.inc"
     // A normal polygon must take the existing dither path.
     return {-1,-1,-1,-1};
@@ -37,7 +38,8 @@ int main(){
         float4 dst={.1f,.2f,.8f,.3f};
         Uniforms u{mode,(x+y)&1};
         Fragment f{{.8f,.125f,.23f},0x8400|shape,{x*.0625f,y*.0625f}};
-        auto c=evaluate(f,dx,dy,dst,u);
+        float4 hud={};
+        auto c=evaluate(f,dx,dy,dst,u,hud);
         double coverage=1;
         if(shape>=2)for(int k=shape==3?1:0;k<2;++k){
             const double footprint=std::abs(dx[k])+std::abs(dy[k]);
@@ -50,6 +52,13 @@ int main(){
             if(i==3)expected=u.setMask;
             if(coverage==0)expected=dst[i];
             if(!shape)expected=-1;
+            if(shape && i<3){
+                float composite=hud[i]+dst[i]*(1-hud.a);
+                if(!std::isfinite(composite)||std::abs(composite-expected)>1e-5){
+                    std::fprintf(stderr,"HUD blend %d shape %d channel %d at (%d,%d) failed\n",mode,shape,i,x,y);
+                    return 1;
+                }
+            }
             if(!std::isfinite(c[i])||std::abs(c[i]-expected)>1e-5){
                 std::fprintf(stderr,"Blend %d shape %d channel %d at (%d,%d) failed\n",mode,shape,i,x,y);
                 return 1;

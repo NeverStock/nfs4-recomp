@@ -264,7 +264,10 @@ def check(directory, args):
     # Exercise the actual fragment code, including destination blending.
     if sys.platform == "darwin" or "clang" in Path(args.cxx).name:
         shader = (ROOT / "macos/Nfs4.metal").read_text(encoding="utf-8")
-        begin = shader.index("float2 k = u.blend", shader.index("fragment float4 primFS"))
+        shade = shader.index("inline float4 shadePrim(")
+        compose = shader[shader.index("inline float4 compose("):shade].replace("thread float4 &", "float4 &")
+        (directory / "metal_compose.inc").write_text(compose, encoding="utf-8")
+        begin = shader.index("float2 k = u.blend", shade)
         end = shader.index("if (f.page & 0xe000)", begin)
         (directory / "metal_lights.inc").write_text(shader[begin:end], encoding="utf-8")
         lights = directory / "check_metal_lights.exe"

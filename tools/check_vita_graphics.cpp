@@ -1,5 +1,6 @@
 // clang++ -std=c++17 -O2 -Ivita tools/check_vita_graphics.cpp vita/memory.cpp -o check-vita
 #include "race_scene_render.hpp"
+#include "race_camera.hpp"
 #include "ground_effects.hpp"
 #include "projection_divide.hpp"
 #include "draw_sort.hpp"
@@ -13,6 +14,32 @@ struct NoDevices final : Memory::Bus {
     u32 read(u32,unsigned) override { std::abort(); }
     void write(u32,unsigned,u32) override { std::abort(); }
 };
+
+static void check_start_camera(Memory& m){
+    constexpr u32 camera=0x80110570,second=camera+0x110,presets=0x8011491c,split=0x801107c4;
+    m.WriteU32(presets+4,3);
+    m.WriteU32(presets+8,6);
+    u32 mode=0;
+    assert(!apply_start_camera(m,camera,presets,mode));
+    assert(mode==0&&m.ReadU16(camera+0x72)==0);
+    nfs4::graphics::driving.chase=true;
+    assert(apply_start_camera(m,camera,presets,mode));
+    assert(mode==3&&m.ReadU16(camera+0x72)==1);
+    m.WriteU32(presets+4,6);
+    m.WriteU32(presets+8,4);
+    assert(apply_start_camera(m,camera,presets,mode));
+    assert(mode==4&&m.ReadU16(camera+0x72)==2);
+    m.WriteU8(second+0x74,0x80);
+    m.WriteU32(split+4,2);
+    assert(apply_start_camera(m,second,presets,mode));
+    assert(mode==2&&m.ReadU16(second+0x72)==1&&m.ReadU16(camera+0x72)==2);
+    m.WriteU32(presets+8,7);
+    mode=0;
+    assert(apply_start_camera(m,camera,presets,mode));
+    assert(mode==2&&m.ReadU16(camera+0x72)==2&&m.ReadU32(presets+8)==7);
+    nfs4::graphics::driving.chase=false;
+    std::puts("PASS race start camera defaults, chase presets, split screen and custom lists");
+}
 
 static void check_lighting(Memory& m){
     using Scene=SceneLighting;
@@ -497,6 +524,7 @@ int main(){
     check_sort();
     static NoDevices bus;
     static Memory ram(bus);
+    check_start_camera(ram);
     check_lighting(ram);
     constexpr u32 record=0x80124000,pmx=0x80123000;
     ram.WriteU8(record+2,32);

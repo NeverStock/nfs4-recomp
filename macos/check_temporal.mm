@@ -91,8 +91,6 @@ fragment float4 cornerFS(Screen in [[stage_in]],constant float2 &size [[buffer(0
                   destinationBytesPerRow:n==1 ? 256 : n*8 destinationBytesPerImage:n==1 ? 256 : n*8];
             };
             read(fx.motion,32,32,1,sample,0);
-            read(fx.overlay,32,32,1,sample,256);
-            read(fx.overlay,31,32,1,sample,512);
             read(fx.depth,32,32,1,sample,768);
             read(fx.linear,32,32,1,sample,1024);
             if (mode==3 && frame==5) {
@@ -108,7 +106,8 @@ fragment float4 cornerFS(Screen in [[stage_in]],constant float2 &size [[buffer(0
             auto mv=(const __fp16*)bytes;
             float expected=frame==0 || frame==7 ? 0.f : frame==6 ? -3.f : 8.f;
             CHECK(fabsf(mv[0]-expected)<.01f && fabsf(mv[1])<.01f);
-            CHECK(bytes[256]==255 && bytes[259]==255 && bytes[515]==0);
+            // Only the world contributes to the reconstruction even where
+            // the original composite contains a red HUD pixel.
             CHECK(fabsf(*(const float*)(bytes+768)-.875f)<.0001f);
             const auto rgb=(const __fp16*)(bytes+1024);
             CHECK(rgb[0]==rgb[1] && rgb[1]==rgb[2]);

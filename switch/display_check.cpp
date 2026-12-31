@@ -9,6 +9,69 @@ std::string last;
 void log_line(const char*,const char* line){last=line;}
 }
 #include "../shared/graphics/display_options.inc"
+#include "../vita/driving_menu.hpp"
+
+static void check_driving(const char* path){
+    using namespace nfs4::graphics;
+    struct Memory {
+        char bytes[512]{};
+        unsigned ReadU32(unsigned p){unsigned v;std::memcpy(&v,bytes+p,4);return v;}
+        void WriteU32(unsigned p,unsigned v){std::memcpy(bytes+p,&v,4);}
+        void WriteU8(unsigned p,char v){bytes[p]=v;}
+    } m;
+    nfs4lan::DrivingMenu<Memory> page;
+    constexpr unsigned screen=32,items=128,key=256,sp=320;
+    constexpr unsigned ids[]={454,455,457,458,459,461};
+    m.WriteU32(screen+4,94);
+    assert(!page.match(m,screen));
+    for(unsigned i=0;i<6;++i){
+        m.WriteU32(screen+16+4*i,items+8*i);
+        m.WriteU32(items+8*i+4,ids[i]);
+    }
+    assert(page.match(m,screen));
+    auto press=[&](unsigned k){
+        m.WriteU32(key,k);
+        const auto sound=page.input(m,screen,key);
+        assert(m.ReadU32(key)==(sound?1:k));
+        return sound;
+    };
+    auto row=[&](unsigned index,const char* text,bool active=false,bool arrows=false){
+        m.WriteU32(sp+0x38,0x12345678);
+        assert(page.draw(m,screen,sp,index)==0x4c414eu);
+        assert(!std::strcmp(m.bytes+sp+0x28,text)&&m.ReadU32(sp+0x38)==0x12345678);
+        assert(m.ReadU32(sp+0x10)==(active?128:0)&&m.ReadU32(sp+0x14)==unsigned(arrows));
+    };
+    assert(!driving.modern&&!driving.chase);
+    assert(page.range()==0x706&&!press(2)&&!press(0x400));
+    assert(press(0x200)==3&&page.range()==0x10700);
+    assert(page.draw(m,screen,sp,5)==461);
+    row(6,"DRIVING",true);
+    assert(press(0x200)&&m.ReadU32(screen+8)==5);
+    assert(press(0x400)&&press(2)&&page.range()==0x30500);
+    row(1,"CLASSIC",true,true);
+    row(3,"ORIGINAL");
+    assert(press(0x1000)==6&&page.range()==0x30700);
+    row(1,"MODERN",true,true);
+#ifdef __SWITCH__
+    row(5,"ZR GAS");row(6,"ZL BRAKE/REV");
+#else
+    row(5,"R GAS");row(6,"L BRAKE/REV");
+#endif
+    load_graphics(path);
+    assert(driving.modern&&!driving.chase);
+    assert(press(0x400)&&press(0x800)==5);
+    row(3,"CHASE",true,true);
+    load_graphics(path);
+    assert(driving.modern&&driving.chase);
+    assert(press(0x200)&&press(2));
+    load_graphics(path);
+    assert(!driving.modern&&driving.chase);
+    assert(press(0x200));
+    row(4,"BACK",true);
+    assert(press(2)&&page.range()==0x10700);
+    assert(press(0x2000)&&press(0x10)&&press(0x400)&&m.ReadU32(screen+8)==0);
+    assert(page.range()==0x706&&page.match(m,screen));
+}
 
 int main(){
     namespace fs=std::filesystem;
@@ -47,17 +110,22 @@ int main(){
     check(false);
     assert(nfs4vita::last=="Graphics linear_3d=0 saved");
     load_graphics(path.c_str());
+    check_driving(path.c_str());
     check(false);
     // A restart between the two SD renames still recovers all settings.
     fs::rename(path,path+".bak");
     load_graphics(path.c_str());
+    assert(!driving.modern&&driving.chase);
     check(false);
     for(int i=5;i>=0;--i)assert(graphics_options(i,-1,rows,7)==6);
     load_graphics(path.c_str());
     check(true);
-    std::ofstream(path,std::ios::binary)<<"unknown=0\nsmooth_ui=01\nwide_hud=0\r\n";
+    assert(!driving.modern&&driving.chase);
+    std::ofstream(path,std::ios::binary)<<"unknown=0\nsmooth_ui=01\nwide_hud=0\r\n"
+                                        <<"modern_driving=01\nstart_chase_camera=2\n";
     load_graphics(path.c_str());
     assert(display.smooth_ui&&!display.wide_hud);
+    assert(!driving.modern&&!driving.chase);
     assert(graphics_options(-1,0,rows,11)==10);
     assert(!std::strcmp(rows[6],"ANTI-ALIASING|OFF"));
     assert(!std::strcmp(rows[7],"DRAW DISTANCE|100%"));

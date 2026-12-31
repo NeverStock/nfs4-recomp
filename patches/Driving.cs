@@ -2,6 +2,7 @@ using System.Numerics;
 using RecompOne.Runtime;
 using RecompOne.Runtime.Config;
 using RecompOne.Runtime.Hardware;
+using RecompOne.Runtime.Host;
 using RecompOne.Runtime.Host.Window;
 using RecompOne.Runtime.Memory;
 
@@ -13,12 +14,48 @@ internal static class HighStakesSettings
     internal static volatile bool UnlockAll;
     internal static void Load() => UnlockAll = ConfigManager.View.GetBool(UnlockKey);
 
-    // Keep the former game-specific switch in Game Options. Only this
-    // desktop page has the entry. Never modify the six stock item pointers.
-    private enum Focus { Stock, Unlocks, Choices }
+    // Extend the desktop Game Options page without modifying its six item pointers.
+    private enum Focus { Stock, Unlocks, Driving, UnlockChoices, DrivingOptions }
     private static Focus focus;
     private static uint ticker = 14;
     private static bool all;
+    private static int drivingChoice;
+
+    private static void Save(string key, bool value)
+    {
+        GpuJobs.Run(() =>
+        {
+            ConfigManager.View.SetBool(key, value);
+            if (key == UnlockKey) UnlockAll = value;
+            try { ConfigManager.SaveView(PanelManager.Panels); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"[Game Options] Could not save {key}: {e.Message}");
+            }
+        });
+    }
+
+    // The controller page cycles A/B/C/M. Only A/B/C are valid indices
+    // in the game's tables and on its memory card. M lives in interface.ini.
+    internal static bool StepDrivingPreset(IMemory memory, uint iterator, bool forward)
+    {
+        const uint presets = 0x80115c1a;
+        if (memory.ReadU32(iterator + 4) != presets || !RecompOne.Runtime.Hle.GlCore.ModernInterface ||
+            InputPrompts.Get(Controller.Cross).Family == PromptFamily.Keyboard) return false;
+        uint port = memory.ReadU8(memory.ReadU32(iterator + 0x10));
+        if (port > 1) return false;
+        if (HostWindow.GraphicsOptions.ModernDriving)
+        {
+            memory.WriteU8(presets + port, forward ? (byte)0 : (byte)2);
+            Save(nameof(HostWindow.GraphicsOptions.ModernDriving), false);
+        }
+        else
+        {
+            if (memory.ReadU8(presets + port) != (forward ? 2 : 0)) return false;
+            Save(nameof(HostWindow.GraphicsOptions.ModernDriving), true);
+        }
+        return true;
+    }
 
     internal static bool GameOptions(PSMemory m, uint screen, uint key, uint stack, uint row, out uint result)
     {
@@ -37,60 +74,93 @@ internal static class HighStakesSettings
         if (key != 0)
         {
             uint k = m.ReadU32(key), selected = m.ReadU32(screen + 8);
-            const uint up = 0x200, down = 0x400, back = 0x10;
+            const uint up = 0x200, down = 0x400, left = 0x800, right = 0x1000, back = 0x10;
+            bool confirm = k is 2 or 0x2000;
             if (k <= 1) return true;
             if (focus == Focus.Stock)
             {
-                if (!(k == up && selected == 0 || k == down && selected == 5)) return true;
-                focus = Focus.Unlocks;
+                if (k == up && selected == 0) focus = Focus.Driving;
+                else if (k == down && selected == 5) focus = Focus.Unlocks;
+                else return true;
             }
-            else if (focus == Focus.Unlocks)
+            else if (focus is Focus.Unlocks or Focus.Driving)
             {
-                if (k is 2 or 0x2000) { all = UnlockAll; focus = Focus.Choices; ticker = 14; }
+                if (confirm)
+                {
+                    if (focus == Focus.Unlocks) { all = UnlockAll; focus = Focus.UnlockChoices; }
+                    else { drivingChoice = 0; focus = Focus.DrivingOptions; }
+                    ticker = 14;
+                }
+                else if (k == down && focus == Focus.Unlocks) focus = Focus.Driving;
+                else if (k == up && focus == Focus.Driving) focus = Focus.Unlocks;
                 else if (k is up or down or back)
                 {
                     m.WriteU32(screen + 8, k == up ? 5u : 0u);
                     focus = Focus.Stock;
                 }
             }
-            else if (k is up or down) all = !all;
-            else if (k is 2 or 0x2000 or back)
+            else if (focus == Focus.DrivingOptions)
             {
-                if (k != back && UnlockAll != all)
-                    RecompOne.Runtime.Host.GpuJobs.Run(() =>
-                    {
-                        UnlockAll = all;
-                        ConfigManager.View.SetBool(UnlockKey, all);
-                        try { ConfigManager.SaveView(PanelManager.Panels); }
-                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                        {
-                            Console.Error.WriteLine("[Unlocks] " + e.Message);
-                        }
-                    });
+                if (k is up or down) drivingChoice = (drivingChoice + (k == up ? 2 : 1)) % 3;
+                else if (k == back || confirm && drivingChoice == 2) focus = Focus.Driving;
+                else if (confirm || k is left or right)
+                {
+                    if (drivingChoice == 0)
+                        Save(nameof(HostWindow.GraphicsOptions.ModernDriving), !HostWindow.GraphicsOptions.ModernDriving);
+                    else if (drivingChoice == 1)
+                        Save(nameof(HostWindow.GraphicsOptions.StartChaseCamera), !HostWindow.GraphicsOptions.StartChaseCamera);
+                }
+            }
+            else if (k is up or down) all = !all;
+            else if (confirm || k == back)
+            {
+                if (k != back && UnlockAll != all) Save(UnlockKey, all);
                 focus = Focus.Unlocks;
             }
             m.WriteU32(key, 1);
-            result = k == up ? 3u : 4u;
+            result = k switch { up => 3u, left => 5u, right => 6u, _ => 4u };
             return true;
         }
         // A normal range query must reach the native hook once per draw
         // to close Display and LAN when their screens are no longer active.
         if (stack == 0) { result = ExtraRows; return false; }
-        bool choices = focus == Focus.Choices;
-        bool active = choices ? (row == 1) == all : row == 6 && focus == Focus.Unlocks;
+        bool active = focus switch
+        {
+            Focus.Unlocks => row == 6,
+            Focus.Driving => row == 7,
+            Focus.UnlockChoices => (row == 1) == all,
+            Focus.DrivingOptions => row == (drivingChoice switch { 0 => 1u, 1 => 3u, _ => 4u }),
+            _ => false
+        };
+        bool driving = focus == Focus.DrivingOptions;
+        // The original row renderer draws arrows around the measured value.
+        bool arrows = driving && active && row != 4;
         if (row == 6) ticker = !active && ticker < 16 ? 14u : (ticker + (active ? 163u : 161u)) % 165;
         m.WriteU32(stack + 0x10, active ? 128u : 0u);
-        m.WriteU32(stack + 0x14, 0); m.WriteU32(stack + 0x18, 0);
+        m.WriteU32(stack + 0x14, arrows ? 1u : 0u);
+        m.WriteU32(stack + 0x18, 0);
         m.WriteU32(stack + 0x1C, row == 6 ? ticker : 14);
         m.WriteU32(stack + 0x20, 10 | ((43 + row * 18) << 16));
         m.WriteU32(stack + 0x24, 115 | (11 << 16));
-        if (!choices && row < 6)
+        if (!driving && focus != Focus.UnlockChoices && row < 6)
         {
             uint item = m.ReadU32(screen + 16 + row * 4);
             result = (m.ReadU32(item) & 1) != 0 ? uint.MaxValue : ids[(int)row];
             return true;
         }
-        string label = choices ? row == 1 ? "ALL" : "CAREER" : "UNLOCKS";
+        string label = focus switch
+        {
+            Focus.UnlockChoices => row == 1 ? "ALL" : "CAREER",
+            Focus.DrivingOptions => row switch
+            {
+                0 => "GAMEPAD",
+                1 => HostWindow.GraphicsOptions.ModernDriving ? "MODERN" : "CLASSIC",
+                2 => "START VIEW",
+                3 => HostWindow.GraphicsOptions.StartChaseCamera ? "CHASE" : "ORIGINAL",
+                _ => "BACK"
+            },
+            _ => row == 6 ? "UNLOCKS" : "DRIVING"
+        };
         for (int i = 0; i < label.Length; ++i) m.WriteU8(stack + 0x28 + (uint)i, (byte)label[i]);
         m.WriteU8(stack + 0x28 + (uint)label.Length, 0);
         result = 0x4C414E;
@@ -99,9 +169,11 @@ internal static class HighStakesSettings
 
     private static uint ExtraRows => focus switch
     {
-        Focus.Unlocks => 0x10700u,
-        Focus.Choices => 0x10200u,
-        _ => 0x706u
+        Focus.Unlocks or Focus.Driving => 0x10800u,
+        Focus.UnlockChoices => 0x10200u,
+        // 0x10500 is reserved for the LAN entry and four stock items.
+        Focus.DrivingOptions => 0x30500u,
+        _ => 0x806u
     };
 }
 

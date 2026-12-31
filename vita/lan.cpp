@@ -6,7 +6,7 @@
 #include "lan_knockout.hpp"
 #include "../shared/update/menu.hpp"
 #if defined(__SWITCH__) || defined(__vita__)
-#include "../shared/graphics/display_options.hpp"
+#include "driving_menu.hpp"
 #endif
 #if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
 #include "simulation_loop.hpp"
@@ -1013,6 +1013,7 @@ namespace {
 using GraphicsProvider=unsigned (*)(int,int,char (*)[32],unsigned);
 #if defined(__SWITCH__) || defined(__vita__)
 constexpr GraphicsProvider graphics=nfs4::graphics::graphics_options;
+DrivingMenu<Memory> drivingPage;
 #elif defined(NFS4_DESKTOP_MESH)
 GraphicsProvider graphics=nullptr;
 #else
@@ -1420,6 +1421,15 @@ unsigned menu(Memory& m,u32 screen,u32 key,u32 stack,u32 row){
     if(row>=0x100u)return displayPage.handle(m,screen,key,stack,row-0x100u);
     if(!stack&&!key)displayPage.screen=0;
     if(!stack&&game.host()&&game.phase==Lobby)game.stock.menu(m,m.ReadU32(screen+4)&65535);
+#if defined(__SWITCH__) || defined(__vita__)
+    if(!game.waiting&&drivingPage.match(m,screen)){
+        if(key)return drivingPage.input(m,screen,key);
+        if(stack)return drivingPage.draw(m,screen,stack,row);
+        front={};
+        return drivingPage.range();
+    }
+    if(!stack&&!key)drivingPage={};
+#endif
     if(stack)return front.draw(m,stack,row);
     if(game.waiting&&!key)
         return game.trackHint&&game.trackHint!=2&&game.trackHint<=11?0x10400u:0x10300u;

@@ -237,7 +237,33 @@ Existing scripts can keep `--renderer native`. The game ignores `NFS4_NATIVE_SCE
 On Windows and Linux, settings, key bindings, memory cards (`carda.sav`, `cardb.sav`) and `interface.ini` are kept in the folder you
 start the game from. F11 toggles fullscreen.
 
-Open **Game Options → Display**. Select a row with Up and Down. Left and Right apply and save changes immediately. Fullscreen refresh rates depend on the selected resolution. Windowed mode follows the desktop. Monitor and refresh choices appear when alternatives are available. **Smooth UI** is on by default. Open **Race HUD** for the original speedometer, map and race information settings. Use Backspace to return.
+Open **Game Options → Display**. Select a row with Up and Down. Left and Right apply and save changes immediately. Fullscreen refresh rates depend on the selected resolution. Windowed mode follows the desktop. Monitor and refresh choices appear when alternatives are available. Open **Race HUD** for the original speedometer, map and race information settings. Use Backspace to return.
+
+On Windows, Linux and macOS, **Game Options → Display → Modern UI** switches between two styles during play.
+Turn it **OFF** to restore the original bitmap graphics, button symbols and animated controller.
+Turn it **ON** (default) for device-specific prompts and static controller diagrams.
+Each style remembers its own **Smooth UI** setting. The classic style offers **ON** and **OFF**. The modern style adds **HD**.
+When the display page is full, **UI Style** combines both settings in one row. Choose **Classic**, **Classic Smooth**, **Modern**, **Modern Smooth** or **Modern HD**.
+
+| Mode | Interface rendering |
+| --- | --- |
+| **HD** (default) | Uses fitted outlines for text and edge-aware filtering for magnified menu and HUD sprites. |
+| **ON** | Smooths the original bitmap text and graphics. |
+| **OFF** | Uses point sampling for aligned interface sprites. |
+
+HD draws Latin letters and numbers from three sets of outlines fitted to the menu labels, titles and race font.
+The game controls spacing, placement and colors. HD also redraws menu arrows, scroll controls, panel borders, selection markers and audio sliders.
+Confirmation dialogs use HD text over the original translucent panel. The game still controls the layout, animation and selection colors.
+With smoothing enabled, bitmap loading screens and their progress indicators are filtered together at the original image resolution.
+Race captions include accented letters. Unsupported characters keep their original bitmaps.
+In races, HD also draws the speed and position digits, gear, units, dial, timer badges, start lights, radio and driver labels, and replay prompt at higher resolution.
+The track map follows the course geometry and uses the same projection as the car markers. Unrecognized sprites and unsupported map layouts keep the original textures.
+The radar has separate close and wide range rings. Its contact positions follow the car heading, zoom and mirrored track setting.
+HD also covers the pause menu, race results, warning symbols, replay camera controls and playback speeds.
+With race upscaling enabled, the renderer keeps the HUD separate from the moving scene where supported.
+It composites text and translucent panels after upscaling, including on MetalFX generated frames.
+Custom texture and palette packs keep their own sampling path.
+Existing profiles with smoothing disabled stay on **OFF**.
 
 On Switch, **Game Options → Display** controls menu and video filtering, aspect ratios, HUD placement and 3D texture filtering. See the [Switch controls and defaults](switch/README.md#display).
 
@@ -306,6 +332,38 @@ Run `python tools/pc_frame_times.py path/to/stdout.log` to summarize a race.
 Use one output rate per log. The script calculates FPS from completed
 presentations and elapsed time, and reports the median of the per-window
 percentiles. Long-frame events include the final partial window.
+
+### Driving controls and start camera
+
+Open **Game Options → Driving**. Use Up and Down to select a value, then Left or Right to change it. **Gamepad** defaults to **Classic** and **Start View** defaults to **Original**. The game saves each choice independently in `interface.ini` on Windows, macOS and Linux or `graphics.cfg` on [PS Vita](vita/README.md#driving-controls-and-start-camera) and [Nintendo Switch](switch/README.md#driving-controls-and-start-camera).
+
+- **Gamepad → Modern** applies the following layout during races, including both local gamepads on desktop. Choose **Classic** to use the game's A/B/C layouts. Keyboard controls, menu navigation and replay controls keep their existing bindings.
+- **Start View → Chase** starts each race behind the car after the introduction. Use the camera button as usual to change views. Choose **Original** to restore the game's starting view.
+
+| Driving action | Xbox | PlayStation | Nintendo Switch | PS Vita |
+| --- | --- | --- | --- | --- |
+| Accelerate | RT | R2 | ZR | R |
+| Brake, then reverse | LT | L2 | ZL | L |
+| Handbrake | A | Cross | B | Cross |
+| Look behind | B | Circle | A | Circle |
+| Police menu (hold) | X | Square | Y | Square |
+| Change camera | Y | Triangle | X | Triangle |
+| Shift down / up | LB / RB | L1 / R1 | L / R | D-pad Down / Up |
+
+The layout follows the physical button positions. Analog triggers provide proportional acceleration and braking. Digital triggers give full input when pressed. In automatic transmission, hold the brake after stopping to reverse. PS Vita uses only physical controls and leaves the rear touch pad unused.
+
+When driving a police car, hold the police menu button and use **Shift down** to request backup, **Handbrake** for a roadblock or **Change camera** for a spike belt. The triggers remain active while the menu is open.
+
+On desktop with **Modern UI** on, use a gamepad on **Game Options → Controller** to view its layout. The configuration selector includes **M** for Modern alongside A, B and C. The driving and camera settings work with either interface style.
+
+### Button prompts
+
+With **Modern UI** enabled, menu help, inline button hints, police radio commands and replay controls follow the active keyboard, Xbox, Nintendo or PlayStation controller.
+Press a bound key or use a gamepad to switch prompts during play. **Game Options → Controller** shows a static illustration of the active device alongside the bindings for the selected driving configuration.
+The illustrations represent controller families. The exact model and finish may differ from the connected hardware.
+These features work in all three **Smooth UI** modes. Switching styles leaves input bindings and vibration unchanged.
+
+Outside the modern driving layout, labels follow the bindings in `settings.json`. For example, the default keyboard uses Enter to confirm a menu choice and W to accelerate. Both keys are bound to Cross. The game uses the controller type reported by SDL. A controller connected through an Xbox emulation mode will show Xbox labels.
 
 ### Keyboard controls
 

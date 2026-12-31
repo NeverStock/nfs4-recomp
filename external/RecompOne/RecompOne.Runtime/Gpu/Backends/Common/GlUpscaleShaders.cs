@@ -6,7 +6,7 @@ internal static class GlUpscaleShaders
     // (including D3D12) use the same origin. Only the final presenter flips.
     internal const string Prepare = """
         #version 330 core
-        uniform sampler2D uWorld, uFinal, uDepth, uCars;
+        uniform sampler2D uWorld, uDepth, uCars;
         uniform usampler2D uOwner;
         uniform vec2 uOrigin, uJitter;
         uniform mat4 uPrevious;
@@ -14,18 +14,11 @@ internal static class GlUpscaleShaders
         layout(location=0) out vec4 color;
         layout(location=1) out float depth;
         layout(location=2) out vec2 motion;
-        layout(location=3) out vec4 overlay;
         vec3 sampleRGB(vec2 p) { return texture(uWorld,p).rgb; }
         """ + "\n" + GlShaders.RaceAA + "\n" + """
         void main() {
             vec2 size = vec2(textureSize(uDepth,0));
             ivec2 ip = ivec2(gl_FragCoord.xy);
-            ivec2 src = ip + ivec2(uOrigin);
-            vec3 world = texelFetch(uWorld,src,0).rgb;
-            vec3 final = texelFetch(uFinal,src,0).rgb;
-            // Already blended (including translucent overlays). Keep these
-            // exact pixels out of temporal feedback, as on Metal.
-            overlay = any(notEqual(final,world)) ? vec4(final,1.) : vec4(0.);
             vec3 rgb = resolveColor((gl_FragCoord.xy+uOrigin)*uPixel);
             color = vec4(pow(max(rgb,vec3(0.)),vec3(2.2)),1.);
             depth = texelFetch(uDepth,ip,0).r;
@@ -74,15 +67,25 @@ internal static class GlUpscaleShaders
         }
         """;
 
+    internal const string Hud = """
+        uniform sampler2D uOverlay;
+        uniform vec4 uHudRect;
+        vec3 compositeHud(vec3 rgb, vec2 uv) {
+            if (uHudRect.z == 0.) return rgb;
+            vec4 hud = texture(uOverlay,uHudRect.xy + uv*uHudRect.zw);
+            return rgb * hud.a + hud.rgb;
+        }
+        """;
+
     internal const string Composite = """
         #version 330 core
         in vec2 vUv;
-        uniform sampler2D uResult, uOverlay;
+        uniform sampler2D uResult;
         out vec4 result;
+        """ + "\n" + Hud + "\n" + """
         void main() {
             vec3 rgb = pow(clamp(texture(uResult,vUv).rgb,0.,1.),vec3(1./2.2));
-            vec4 hud = texture(uOverlay,vUv);
-            result = vec4(rgb*(1.-hud.a)+hud.rgb,1.);
+            result = vec4(compositeHud(rgb,vUv),1.);
         }
         """;
 }

@@ -65,7 +65,7 @@ public sealed partial class GlCore
             Metal.metal_prims(rt?.Tex ?? _vram.Texture, _vram.Texture, _resolvedPages, image, _kRepTex,
                 _kRepClut, _snapshotTexture, v, _count, &uniforms, edges, _skyEdgeCount, left, top,
                 right - left + 1, bottom - top + 1, uniforms.Depth, owner, _kSurfaceDecal ? 1 : 0,
-                _kWheel ? 1 : 0, reset ? 1 : 0, passes, _carPasses.Count, _kOwner, _env.FitHud ? 1 : 0);
+                _kWheel ? 1 : 0, reset ? 1 : 0, passes, _carPasses.Count, _kOwner, _kHud ? 1 : 0);
         _carPasses.Clear();
     }
 
@@ -113,8 +113,9 @@ public sealed partial class GlCore
             Lit = lights.IsEmpty ? 0 : 1
         };
         var c = scene.Camera;
-        bool temporal = !scene.ClipToView && c.Generation != 0 && Display.RaceActive &&
-                        Host.HostWindow.DisplayModes.MetalFX >= 2;
+        int fx = Display.RaceActive ? Host.HostWindow.DisplayModes.MetalFX : 0;
+        // Split views share a HUD but have independent camera transforms.
+        if (scene.ClipToView || c.Generation == 0) fx = Math.Min(fx, 1);
         FxCamera camera = new()
         {
             Axes = scene.Weight < 1f ? c.Axes * scene.Delta : c.Axes,
@@ -125,7 +126,7 @@ public sealed partial class GlCore
         };
         fixed (uint* p = lights)
             Metal.metal_scene(rt.Tex, x, y, right - x, bottom - y, p, lights.Length,
-                camera.Reverse, temporal ? &camera : null);
+                camera.Reverse, fx, fx >= 2 ? &camera : null);
         MeshAtlas? atlas = null;
         uint texture = 0;
         foreach (ref readonly var draw in scene.Draws)

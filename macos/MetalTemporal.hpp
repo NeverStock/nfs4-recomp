@@ -39,8 +39,15 @@ struct FxScene {
         return {offset.x,offset.y,double(width),double(height),0,1};
     }
     std::array<FxBounds,256> cars{};
-    id<MTLTexture> stencil,world;
-    bool captured=false;
+    id<MTLTexture> stencil,world,hud;
+    bool captured=false,recording=false;
+    // A paused view restores a backing image and draws dialog boxes without
+    // a new race camera. Do not accumulate them on the previous HUD.
+    void invalidate() {
+        captured=recording=false;
+        serial=0;
+        viewportOffset={};
+    }
     unsigned long long serial=0;
 };
 
@@ -58,7 +65,7 @@ struct MetalTemporal {
     using Tex=id<MTLTexture>;
     id<MTLFXTemporalScaler> scaler;
     id generator;
-    Tex linear,depth,motion,overlay,current,prior,midpoint;
+    Tex linear,depth,motion,current,prior,midpoint;
     id<MTLComputePipelineState> prepare;
     NSUInteger iw=0,ih=0,ow=0,oh=0;
     bool supported=false,canGenerate=false,requested=false,valid=false;
@@ -96,7 +103,7 @@ struct MetalTemporal {
     void releaseImages() {
         generator=nil;
         scaler=nil;
-        linear=depth=motion=overlay=current=prior=midpoint=nil;
+        linear=depth=motion=current=prior=midpoint=nil;
         valid=generated=false;
     }
     void idle() {
@@ -163,9 +170,8 @@ struct MetalTemporal {
         linear=make(d.colorTextureFormat,iw,ih,scaler.colorTextureUsage|MTLTextureUsageShaderWrite);
         depth=make(d.depthTextureFormat,iw,ih,zUsage);
         motion=make(d.motionTextureFormat,iw,ih,mvUsage);
-        overlay=make(MTLPixelFormatRGBA8Unorm,iw,ih,MTLTextureUsageShaderWrite);
         current=make(d.outputTextureFormat,ow,oh,outUsage);
-        if (!linear || !depth || !motion || !overlay || !current) {
+        if (!linear || !depth || !motion || !current) {
             releaseImages();
             NSLog(@"[MetalFX] Texture allocation failed, using Spatial");
             return false;
@@ -222,18 +228,16 @@ struct MetalTemporal {
             }
         }
         auto compute=[commands computeCommandEncoder];
-        compute.label=@"MetalFX linear color, depth, camera and car motion, HUD";
+        compute.label=@"MetalFX world color, depth, camera and car motion";
         [compute setComputePipelineState:prepare];
         [compute setBytes:&u length:sizeof(u) atIndex:0];
         [compute setBytes:cars.data() length:sizeof(cars) atIndex:1];
         [compute setTexture:scene.captured ? scene.world : color atIndex:0];
-        [compute setTexture:color atIndex:1];
         [compute setTexture:z atIndex:2];
         [compute setTexture:scene.stencil atIndex:3];
         [compute setTexture:linear atIndex:4];
         [compute setTexture:depth atIndex:5];
         [compute setTexture:motion atIndex:6];
-        [compute setTexture:overlay atIndex:7];
         [compute dispatchThreads:MTLSizeMake(iw,ih,1) threadsPerThreadgroup:MTLSizeMake(16,8,1)];
         [compute endEncoding];
 

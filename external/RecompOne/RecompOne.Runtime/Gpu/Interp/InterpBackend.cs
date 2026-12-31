@@ -647,6 +647,16 @@ public sealed class InterpBackend : IGpuBackend
         {
             if (_current.IsEmpty) return;
             var weight = _interpolating && index >= 0 && index < _frames ? _clock.Weights(_frames)[index] : 1f;
+            // Event selection draws the old trophy, then replaces its atlas and
+            // palette for the next tick. Replaying that draw would sample the
+            // new data with the old UVs. With no motion to interpolate, render
+            // once and present the completed surface at every scheduled swap.
+            if (_current.Scenes.Count == 0 && _current.Ops[^1] == GraphOp.WriteVram &&
+                _current.Transforms.Count == 0 && _current.Lights.IsEmpty)
+            {
+                if (_lastWeight >= 1f) return;
+                weight = 1f;
+            }
             weight = Math.Max(weight, _lastWeight);
             if (_interpolating && weight < 1f) _transforms.Build(_current, _previous, weight);
 

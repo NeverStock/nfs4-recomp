@@ -15,7 +15,7 @@ internal static class NativeHudElements
         if (!InSpriteArray(element, memory.ReadU32(cpu.GP + 0x18d4)) &&
             !InSpriteArray(element, memory.ReadU32(cpu.GP + 0x18d8))) return false;
 
-        uint shape = 0x80111f5c + cpu.A1 * 20;
+        uint shape = HudArt.Templates + cpu.A1 * 20;
         memory.WriteU32(element + 4, memory.ReadU32(cpu.SP + 0x10) & 0x01ffffff);
         memory.WriteU32(element + 8, (cpu.A3 << 16) | cpu.A2);
         memory.WriteU32(element + 12, memory.ReadU32(shape));
@@ -80,6 +80,7 @@ internal static class NativeHudElements
             Textured = true, SemiTrans = true, RawTexture = (tint & 0x01000000) != 0,
             Clut = (ushort)(uv >> 16), InsetBounds = index == 1 ? RaceHud.InstrumentInset(memory, sprites) : default
         };
+        if (HudArt.Enabled) HudArt.Element(memory, index, uv, rect.W, rect.H, ref material);
         Queue(memory, new NativeDraw(rect, material, RaceHud.SpriteSide(index, split, police)));
     }
 

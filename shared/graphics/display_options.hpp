@@ -18,6 +18,14 @@ struct DisplayOptions {
 };
 inline DisplayOptions display;
 
+// Handheld Game Options > Driving shares the launcher's preferences file.
+// Leave the original control presets and per-player camera data intact.
+struct DrivingOptions {
+    bool modern=false,chase=false;
+};
+inline DrivingOptions driving;
+void save_driving();
+
 // Query with (-1,0), or adjust the indexed row with -1/+1. Return the
 // number of LABEL|VALUE rows actually written into the caller's buffer.
 unsigned graphics_options(int index,int delta,char (*rows)[32],unsigned capacity);

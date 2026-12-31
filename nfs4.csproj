@@ -19,6 +19,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <EmbeddedResource Include="patches/Controllers/*.png" LogicalName="Controllers.%(Filename)%(Extension)" />
         <EmbeddedResource Include="icon.ico" LogicalName="icon.ico"/>
         <EmbeddedResource Include=".recomp.json" LogicalName="disc-reference"/>
         <EmbeddedResource Include="shared/update/release.hpp" LogicalName="update-key"/>

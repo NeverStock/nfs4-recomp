@@ -29,12 +29,12 @@ internal sealed unsafe class GlUpscale : IDisposable
     private Task<uint>? pending;
 
     private readonly GL gl;
-    private readonly uint vao, easu, rcas, prepare, temporal, composite;
+    private readonly uint vao, present, easu, rcas, prepare, temporal, composite;
     private readonly bool trace = Environment.GetEnvironmentVariable("NFS4_UPSCALE_TRACE") == "1";
     private readonly List<uint> textures = new(), targets = new();
-    private uint fbo, output, intermediate, depth, stencil, depthFbo, overlay, inputsFbo, cars;
+    private uint fbo, output, intermediate, depth, stencil, depthFbo, inputsFbo, cars;
     private uint color, z, motion, history, next;
-    private uint world;
+    private uint world, hud, hudFbo;
     private int worldW, worldH;
     private bool captured, vendor, valid, bypass;
     private int mode, iw, ih, ow, oh, sequence, frames, resets, matches, overlays;
@@ -47,10 +47,11 @@ internal sealed unsafe class GlUpscale : IDisposable
     private struct Box { public uint Owner; public Vector2 Min, Max; }
     private Box[] current = new Box[256], old = new Box[256];
 
-    public GlUpscale(GL gl, uint vao)
+    public GlUpscale(GL gl, uint vao, uint present)
     {
         this.gl = gl;
         this.vao = vao;
+        this.present = present;
         uint Shader(string code, string name) => GlShaders.BuildFullscreen(gl, GlShaders.FullscreenVs, code, name);
         easu = Shader(GlFsr1.Easu, "FSR 1 EASU");
         rcas = Shader(GlFsr1.Rcas, "FSR 1 RCAS");
@@ -119,7 +120,10 @@ internal sealed unsafe class GlUpscale : IDisposable
     {
         beforeScene = false;
         var camera = scene.Camera;
-        if (scene.ClipToView || camera.Generation == 0 || !Display.RaceActive || Options.RaceUpscaler < 2)
+        int requested = Options.RaceUpscaler;
+        // Spatial FSR can use the page after the final split-screen view.
+        // Two cameras must never share a temporal projection or history.
+        if (!Display.RaceActive || requested == 0 || camera.Generation == 0 || (scene.ClipToView && requested >= 2))
         {
             if (target == rt) target = null;
             return default;
@@ -133,28 +137,81 @@ internal sealed unsafe class GlUpscale : IDisposable
             camera.Lens.W * y + (2f * (scene.OffsetY - rt.Y) + 240f) / rt.H - 1f);
         if (scene.Weight < 1f) camera = camera with { Axes = camera.Axes * scene.Delta };
         view = new(camera, projection, scene.ViewId, scene.ReverseWinding);
-        return jitter = valid ? Phase() : default;
+        return jitter = valid && requested >= 2 ? Phase() : default;
     }
 
     internal Vector2 Raster(GlDisplayRt rt) => beforeScene || (target == rt && !captured) ? jitter : default;
 
+    // Pause restores a game page by blit, then draws a new UI without
+    // submitting a camera. The old scene and HUD no longer describe it.
+    internal void InvalidatePage(GlDisplayRt rt, bool full)
+    {
+        if (target != rt || (!full && !captured)) return;
+        captured = false;
+        target = null;
+    }
+
     internal void BeforeHud(GlDisplayRt rt)
     {
         if (target != rt || captured || bypass) return;
+        gl.ActiveTexture(TextureUnit.Texture0);
         if (world == 0 || worldW != rt.TexW || worldH != rt.TexH)
         {
-            if (world != 0) gl.DeleteTexture(world);
+            ReleaseHud();
             worldW = rt.TexW;
             worldH = rt.TexH;
-            gl.ActiveTexture(TextureUnit.Texture0);
+            // FSR 1 also needs this pass on GL 3.3. Signed channels retain
+            // subtractive contributions until the scene is added back.
             world = gl.GenTexture();
             gl.BindTexture(Tex, world);
-            gl.TexStorage2D(Tex, 1, GLEnum.Rgba8, (uint)worldW, (uint)worldH);
+            gl.TexImage2D(Tex,0,InternalFormat.Rgba8,(uint)worldW,(uint)worldH,0,PixelFormat.Rgba,PixelType.UnsignedByte,null);
             Sampling(true);
+            hud = gl.GenTexture();
+            gl.BindTexture(Tex, hud);
+            gl.TexImage2D(Tex,0,InternalFormat.Rgba16f,(uint)worldW,(uint)worldH,0,PixelFormat.Rgba,PixelType.Float,null);
+            Sampling(true);
+            hudFbo = gl.GenFramebuffer();
+            gl.BindFramebuffer(Fb, hudFbo);
+            Attach(hud);
+            bool complete = Complete();
+            gl.BindFramebuffer(Fb, rt.Fbo);
+            if (!complete)
+            {
+                ReleaseHud();
+                target = null;
+                return;
+            }
         }
-        const CopyImageSubDataTarget t = CopyImageSubDataTarget.Texture2D;
-        gl.CopyImageSubData(rt.Tex, t, 0,0,0,0, world, t, 0,0,0,0, (uint)worldW, (uint)worldH, 1);
+        gl.BindTexture(Tex, world);
+        gl.CopyTexSubImage2D(Tex,0,0,0,0,0,(uint)worldW,(uint)worldH);
+        gl.BindFramebuffer(Fb, hudFbo);
+        gl.Disable(EnableCap.ScissorTest);
+        gl.ClearColor(0f,0f,0f,1f);
+        gl.Clear(ClearBufferMask.ColorBufferBit);
+        gl.BindFramebuffer(Fb, rt.Fbo);
         captured = true;
+    }
+
+    // The original draw still updates the game page for VRAM reads and
+    // fallback presentation. Replay with the same coverage, clip and RGB
+    // equation. Alpha accumulates the fraction of the scene still visible.
+    internal void DrawHud(GlDisplayRt rt, int first, uint count)
+    {
+        if (!captured || target != rt) return;
+        gl.BindFramebuffer(Fb, hudFbo);
+        gl.BlendFuncSeparate(BlendingFactor.Src1Color, BlendingFactor.Src1Alpha, BlendingFactor.Zero, BlendingFactor.Src1Alpha);
+        gl.DrawArrays(PrimitiveType.Triangles, first, count);
+        gl.BlendFuncSeparate(BlendingFactor.Src1Color, BlendingFactor.Src1Alpha, BlendingFactor.One, BlendingFactor.Zero);
+        gl.BindFramebuffer(Fb, rt.Fbo);
+    }
+
+    private void ReleaseHud()
+    {
+        if (hudFbo != 0) gl.DeleteFramebuffer(hudFbo);
+        if (hud != 0) gl.DeleteTexture(hud);
+        if (world != 0) gl.DeleteTexture(world);
+        world = hud = hudFbo = 0;
+        captured = false;
     }
 
     internal void Car(GlDisplayRt rt, int id, uint owner, float left, float top, float right, float bottom)
@@ -256,7 +313,6 @@ internal sealed unsafe class GlUpscale : IDisposable
         gl.TexParameter(Tex,(TextureParameterName)0x90EA,(int)GLEnum.StencilIndex);
         Sampling(false);
         cars = Image(256,1,GLEnum.Rgba32f);
-        overlay = Image(iw,ih,GLEnum.Rgba8,true);
         inputsFbo = Target();
         if (mode == 2)
         {
@@ -287,14 +343,35 @@ internal sealed unsafe class GlUpscale : IDisposable
 
     private void Draw() => gl.DrawArrays(PrimitiveType.TriangleStrip,0,4);
 
-    private void Spatial(uint src)
+    private void BindHud(uint program, GlDisplayRt src, int x, int y)
     {
-        Start(easu, intermediate);
-        Bind(easu,"uInput",0,src);
+        Bind(program,"uOverlay",1,captured ? hud : src.Tex);
+        gl.Uniform4(gl.GetUniformLocation(program,"uHudRect"),
+            (x-src.X)*GlVram.Scale/(float)src.TexW, (y-src.Y)*GlVram.Scale/(float)src.TexH,
+            captured ? iw/(float)src.TexW : 0f, ih/(float)src.TexH);
+        if (captured) overlays++;
+    }
+
+    private void Spatial(GlDisplayRt src, int x, int y, int aa, uint input)
+    {
+        Start(present,input);
+        gl.Viewport(0,0,(uint)iw,(uint)ih);
+        Bind(present,"uVram",0,captured ? world : src.Tex);
+        if (!captured && aa != 0) Sampling(true);
+        gl.Uniform1(gl.GetUniformLocation(present,"uRaceAA"),aa);
+        gl.Uniform2(gl.GetUniformLocation(present,"uPixel"),1f/src.TexW,1f/src.TexH);
+        gl.Uniform2(gl.GetUniformLocation(present,"uOrigin"),(x-src.X)*(float)GlVram.Scale,(y-src.Y)*GlVram.Scale);
+        gl.Uniform2(gl.GetUniformLocation(present,"uSize"),(float)iw,ih);
+        gl.Uniform2(gl.GetUniformLocation(present,"uTexSize"),(float)src.TexW,src.TexH);
+        Draw();
+        if (!captured && aa != 0) Sampling(false);
+        Start(easu,intermediate);
+        Bind(easu,"uInput",0,input);
         gl.Uniform2(gl.GetUniformLocation(easu,"uOutputSize"),(float)ow,oh);
         Draw();
         Start(rcas,output);
         Bind(rcas,"uInput",0,intermediate);
+        BindHud(rcas,src,x,y);
         Draw();
     }
 
@@ -334,9 +411,9 @@ internal sealed unsafe class GlUpscale : IDisposable
         }
         if (frames == 0)
         {
-            Attach(color); Attach(z,1); Attach(motion,2); Attach(overlay,3);
+            Attach(color); Attach(z,1); Attach(motion,2);
             gl.DrawBuffers((ReadOnlySpan<DrawBufferMode>)[DrawBufferMode.ColorAttachment0,DrawBufferMode.ColorAttachment1,
-                DrawBufferMode.ColorAttachment2,DrawBufferMode.ColorAttachment3]);
+                DrawBufferMode.ColorAttachment2]);
             if (!Complete()) return false;
         }
         gl.Viewport(0,0,(uint)iw,(uint)ih);
@@ -344,9 +421,7 @@ internal sealed unsafe class GlUpscale : IDisposable
         Bind(prepare,"uDepth",1,depth);
         Bind(prepare,"uOwner",2,stencil);
         Bind(prepare,"uCars",3,cars);
-        Bind(prepare,"uFinal",4,src.Tex);
         Bind(prepare,"uWorld",0,captured ? world : src.Tex);
-        if (captured) overlays++;
         if (!captured && aa != 0) Sampling(true);
         gl.Uniform1(gl.GetUniformLocation(prepare,"uRaceAA"),aa);
         gl.Uniform2(gl.GetUniformLocation(prepare,"uPixel"),1f/src.TexW,1f/src.TexH);
@@ -377,7 +452,7 @@ internal sealed unsafe class GlUpscale : IDisposable
         }
         Start(composite,output);
         Bind(composite,"uResult",0,history);
-        Bind(composite,"uOverlay",1,overlay);
+        BindHud(composite,src,x,y);
         Draw();
         (old,current) = (current,old);
         prior = view;
@@ -396,16 +471,17 @@ internal sealed unsafe class GlUpscale : IDisposable
         {
             Idle();
             bypass = true;
-            return input;
+            return 0;
         }
         bypass = false;
+        captured &= target == src;
         if (requested >= 2 && (target != src || view.Projection.X == 0 || view.Projection.Y == 0))
         {
             // Repeated presentation, transition or split screen. Never
             // accumulate a different viewport into an existing history.
             valid = false;
             target = null;
-            return input;
+            return 0;
         }
         gl.Disable(EnableCap.StencilTest);
         gl.BindVertexArray(vao);
@@ -418,17 +494,18 @@ internal sealed unsafe class GlUpscale : IDisposable
         }
         if (ok)
         {
-            if (mode == 1) Spatial(input);
+            if (mode == 1) Spatial(src,x,y,aa,input);
             else ok = Temporal(src,x,y,aa);
         }
         target = null;
+        captured = false;
         gl.ActiveTexture(TextureUnit.Texture0);
         if (!ok)
         {
             Console.WriteLine($"[Upscale] mode {mode} failed at {iw}x{ih} -> {ow}x{oh}. Using native presentation.");
             Options.RaceUpscalerMask &= ~(1 << mode);
             Idle();
-            return input;
+            return 0;
         }
         (w,h) = (ow,oh);
         frames++;
@@ -456,8 +533,7 @@ internal sealed unsafe class GlUpscale : IDisposable
         bypass = beforeScene = false;
         target = null;
         Release();
-        if (world != 0) gl.DeleteTexture(world);
-        world = 0;
+        ReleaseHud();
     }
 
     public void Dispose()

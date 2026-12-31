@@ -199,6 +199,8 @@ keep the normal loader return so a launch from hbmenu can return there.
 
 ## Controls
 
+The following bindings apply in menus and when driving with **Classic** selected.
+
 | Switch | Game |
 | --- | --- |
 | A, B, X, Y | Cross, Triangle, Circle, Square |
@@ -210,6 +212,26 @@ keep the normal loader return so a launch from hbmenu can return there.
 | Hold Plus and Minus together for one second | Exit |
 
 In the front end, hold L and R and tap Minus to toggle the car roster.
+
+### Driving controls and start camera
+
+Open **Game Options → Driving**. Use Up and Down to select a setting,
+Left, Right or A to change it, and B to go back. The game saves both
+choices independently in `sdmc:/switch/nfs4hs/graphics.cfg`.
+
+- **Gamepad** defaults to **Classic**. Choose **Modern** for the race controls below.
+- **Start View** defaults to **Original**. Choose **Chase** to start behind
+  the car after the introduction. You can still change views during the race.
+
+| Modern controls | Action |
+| --- | --- |
+| ZR / ZL | Accelerate / brake (hold after stopping to reverse in automatic) |
+| B / A | Handbrake / look behind |
+| Y / X | Hold for police menu / change camera |
+| R / L | Shift up / down |
+
+In a police car, hold **Y** and press **L** for backup, **B** for a
+roadblock or **X** for a spike belt.
 
 ## LAN game
 

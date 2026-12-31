@@ -22,16 +22,16 @@ internal static unsafe class InputManager
 
     private const int AxisThreshold = 8000;
     private const int StickThreshold = 16000;
-    private const int LeftTrigger = 100;
-    private const int RightTrigger = 101;
-    private const int LeftStickLeft = 102;
-    private const int LeftStickRight = 103;
-    private const int LeftStickUp = 104;
-    private const int LeftStickDown = 105;
-    private const int RightStickLeft = 106;
-    private const int RightStickRight = 107;
-    private const int RightStickUp = 108;
-    private const int RightStickDown = 109;
+    internal const int LeftTrigger = 100;
+    internal const int RightTrigger = 101;
+    internal const int LeftStickLeft = 102;
+    internal const int LeftStickRight = 103;
+    internal const int LeftStickUp = 104;
+    internal const int LeftStickDown = 105;
+    internal const int RightStickLeft = 106;
+    internal const int RightStickRight = 107;
+    internal const int RightStickUp = 108;
+    internal const int RightStickDown = 109;
     private static bool _fullscreenToggle;
 
     public static bool ConsumeFullscreenToggle()
@@ -147,11 +147,13 @@ internal static unsafe class InputManager
         if (_sdl == null) return;
         Event ev;
         var changed = false;
+        var remapped = false;
         var anyCtrl = EventBus.HasAnyListeners<ControllerEvent>();
         while (_sdl.PollEvent(&ev) != 0)
         {
-            if (ev.Type == (uint)EventType.Controllerdeviceadded) changed = true;
-            if (ev.Type == (uint)EventType.Controllerdeviceremoved) changed = true;
+            if (ev.Type is (uint)EventType.Controllerdeviceadded or (uint)EventType.Controllerdeviceremoved)
+                changed = true;
+            if (ev.Type == (uint)EventType.Controllerdeviceremapped) remapped = true;
             if (!anyCtrl) continue;
             if (ev.Type == (uint)EventType.Controllerbuttondown || ev.Type == (uint)EventType.Controllerbuttonup)
                 EventBus.Dispatch(new ControllerEvent
@@ -170,11 +172,14 @@ internal static unsafe class InputManager
         }
 
         if (changed) Rescan();
+        else if (remapped) DescribePads();
     }
 
     private static void CloseControllers()
     {
         StopRumble();
+        DrivingPad.Clear(0);
+        DrivingPad.Clear(1);
         if (_pad0 != null)
         {
             _sdl?.GameControllerClose(_pad0);
@@ -251,6 +256,27 @@ internal static unsafe class InputManager
         var used = new HashSet<int>();
         _pad0 = OpenFor(found, ConfigManager.Game.PadDevice, used);
         _pad1 = OpenFor(found, ConfigManager.Game.PadDevice2, used);
+        DescribePads();
+    }
+
+    private static void DescribePads()
+    {
+        DescribePad(0, _pad0);
+        DescribePad(1, _pad1);
+    }
+
+    private static void DescribePad(int port, GameController* pad)
+    {
+        if (_sdl == null || pad == null)
+        {
+            InputPrompts.Connect(port, -1, default, 0, "", true);
+            return;
+        }
+
+        // Query SDL only on the input thread and only when the assignments change.
+        InputPrompts.Connect(port, _sdl.JoystickInstanceID(_sdl.GameControllerGetJoystick(pad)),
+            _sdl.GameControllerGetType(pad), _sdl.GameControllerGetVendor(pad), _sdl.GameControllerNameS(pad) ?? "",
+            _sdl.GetHintBoolean("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", SdlBool.True) == SdlBool.True);
     }
 
     private static GameController* OpenFor(List<(int Index, string Id, string Name)> found, string wanted,
@@ -297,21 +323,26 @@ internal static unsafe class InputManager
             return;
         }
 
-        Controller.State = (ushort)(KeyState(kb, ConfigManager.Game.Keys) & ~Controller.Forced);
-        Controller.State2 = (ushort)(KeyState(kb, ConfigManager.Game.Keys2) & ~Controller.Forced2);
+        var keys = KeyState(kb, ConfigManager.Game.Keys);
+        var keys2 = KeyState(kb, ConfigManager.Game.Keys2);
+        InputPrompts.Keyboard(0, keys);
+        InputPrompts.Keyboard(1, keys2);
+        Controller.State = (ushort)(keys & ~Controller.Forced);
+        Controller.State2 = (ushort)(keys2 & ~Controller.Forced2);
     }
 
-    // Rebinding changes the key string. Keep this cache local to the input thread.
-    private static readonly Dictionary<string, Key[]> ParsedKeys = new(StringComparer.Ordinal);
+    // Rebinding changes the key string. The UI and input threads each own their cache.
+    [ThreadStatic] private static Dictionary<string, Key[]>? _parsedKeys;
 
-    private static Key[] KeysFor(string names)
+    internal static Key[] KeysFor(string names)
     {
-        if (ParsedKeys.TryGetValue(names, out var keys)) return keys;
+        var cache = _parsedKeys ??= new(StringComparer.Ordinal);
+        if (cache.TryGetValue(names, out var keys)) return keys;
         List<Key> parsed = [];
         foreach (var name in KeyBindings.Split(names))
             if (Enum.TryParse<Key>(name, out var key)) parsed.Add(key);
-        if (ParsedKeys.Count >= 128) ParsedKeys.Clear();
-        return ParsedKeys[names] = parsed.ToArray();
+        if (cache.Count >= 128) cache.Clear();
+        return cache[names] = parsed.ToArray();
     }
 
     private static ushort KeyState(IKeyboard kb, KeyBindings cfg)
@@ -363,10 +394,15 @@ internal static unsafe class InputManager
         if (_pad0 != null)
         {
             var bind = ConfigManager.Game.PadFor(0);
-            Controller.State = PadState(_pad0, bind, Controller.State);
+            var buttons = PadState(_pad0, bind);
+            PollDriving(0, _pad0, Controller.State);
+            Controller.State &= buttons;
             Controller.LeftX = Axis(_pad0, bind.LeftStickX);
             Controller.LeftY = Axis(_pad0, bind.LeftStickY);
-            Controller.SetRightStick(0, Axis(_pad0, bind.RightStickX), Axis(_pad0, bind.RightStickY));
+            var rx = Axis(_pad0, bind.RightStickX);
+            var ry = Axis(_pad0, bind.RightStickY);
+            Controller.SetRightStick(0, rx, ry);
+            InputPrompts.Gamepad(0, buttons, Controller.LeftX, Controller.LeftY, rx, ry);
         }
         else
         {
@@ -377,10 +413,15 @@ internal static unsafe class InputManager
         if (_pad1 != null)
         {
             var bind = ConfigManager.Game.PadFor(1);
-            Controller.State2 = PadState(_pad1, bind, Controller.State2);
+            var buttons = PadState(_pad1, bind);
+            PollDriving(1, _pad1, Controller.State2);
+            Controller.State2 &= buttons;
             Controller.LeftX2 = Axis(_pad1, bind.LeftStickX);
             Controller.LeftY2 = Axis(_pad1, bind.LeftStickY);
-            Controller.SetRightStick(1, Axis(_pad1, bind.RightStickX), Axis(_pad1, bind.RightStickY));
+            var rx = Axis(_pad1, bind.RightStickX);
+            var ry = Axis(_pad1, bind.RightStickY);
+            Controller.SetRightStick(1, rx, ry);
+            InputPrompts.Gamepad(1, buttons, Controller.LeftX2, Controller.LeftY2, rx, ry);
         }
         else
         {
@@ -389,14 +430,33 @@ internal static unsafe class InputManager
         }
     }
 
+    private static void PollDriving(int port, GameController* pad, ushort keyboard)
+    {
+        if (_sdl == null || !HostWindow.GraphicsOptions.ModernDriving)
+        {
+            DrivingPad.Clear(port);
+            return;
+        }
+
+        bool swap = InputPrompts.SwapFaces(port);
+        byte buttons = 0;
+        for (int i = 0; i <= (int)DriveAction.ShiftUp; i++)
+            if (Pressed(pad, DrivingPad.Binding((DriveAction)i, swap)))
+                buttons |= (byte)(1 << i);
+        byte gas = DrivingPad.Pressure(_sdl.GameControllerGetAxis(pad, GameControllerAxis.Triggerright));
+        byte brake = DrivingPad.Pressure(_sdl.GameControllerGetAxis(pad, GameControllerAxis.Triggerleft));
+        DrivingPad.Publish(port, (ushort)~keyboard, buttons, gas, brake);
+    }
+
     private static byte Axis(GameController* ctrl, int index)
     {
         if (_sdl == null || index < 0) return 0x80;
         return AxisToByte(_sdl.GameControllerGetAxis(ctrl, (GameControllerAxis)index));
     }
 
-    private static ushort PadState(GameController* ctrl, GamepadBindings pad, ushort s)
+    private static ushort PadState(GameController* ctrl, GamepadBindings pad)
     {
+        ushort s = 0xFFFF;
         s = Apply(ctrl, pad.Cross, Controller.Cross, s);
         s = Apply(ctrl, pad.Circle, Controller.Circle, s);
         s = Apply(ctrl, pad.Square, Controller.Square, s);
