@@ -41,7 +41,11 @@ def build(args):
     sources = [p for p in sorted(VITA.glob('*.cpp'))
                if p.name not in ('renderer_gxm.cpp', 'simulation_loop.cpp', 'vehicle_step.cpp')]
     sources.extend((VITA/'dev/entry.cpp', ROOT/'switch/launch.cpp', ROOT/'switch/update.cpp', *generated))
+    # Put namespace-scope destructors in .fini_array. The Switch newlib
+    # build has only 32 exit slots, also needed by EGL and game workers.
+    # launch.cpp registers the array once, before the runtime callbacks.
     flags = ['-std=gnu++17','-O2','-march=armv8-a+crc+crypto','-mtune=cortex-a57',
+             '-fno-use-cxa-atexit','-DNFS4_SWITCH_FINI_ARRAY',
              '-fPIE','-fwrapv','-ffunction-sections','-fdata-sections',
              '-fno-strict-aliasing','-fno-exceptions','-fno-rtti','-ffp-contract=off',
              '-D__SWITCH__','-DNFS4_HOST_NATIVE_SCENE','-DNFS4_DIRECT_DRAWS',

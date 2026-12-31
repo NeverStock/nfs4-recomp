@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5
+
+- Fix a Nintendo Switch startup failure in v0.2.4 that returned players to HOME before the first screen. Global destructors now share one exit handler, leaving room for the game workers to shut down safely.
+- Rebuild all five platforms under the same version for the signed update feed.
+
+See the [release notes](packaging/releases/v0.2.5.md) for Switch recovery instructions and downloads.
+
 ## 0.2.4
 
 - Add five interface styles on PS Vita and Nintendo Switch under **Game Options → Display → UI Style**. Choose **Modern HD** for sharper menus, instruments, maps, radar and replay controls.

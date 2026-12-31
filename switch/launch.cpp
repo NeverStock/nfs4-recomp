@@ -21,6 +21,9 @@ namespace nfs4vita { void log_line(const char*,...); }
 #include "../shared/graphics/display_options.inc"
 
 namespace nfs4vita {
+#ifdef NFS4_SWITCH_FINI_ARRAY
+extern "C" void __libc_fini_array();
+#endif
 extern "C" void* __real_envGetHeapOverrideAddr();
 extern "C" u64 __real_envGetHeapOverrideSize();
 namespace {
@@ -129,6 +132,16 @@ bool switch_register_workers(){
     return true;
 }
 void switch_log(const char* self){
+#ifdef NFS4_SWITCH_FINI_ARRAY
+    // With newlib's full __call_exitprocs, exit() only walks registered
+    // handlers. Run the global destructors last, after workers, EGL, Disc
+    // and the log writer. Function-local statics retain their own ordering.
+    if(std::atexit(__libc_fini_array)!=0){
+        switch_log_line("Stopped at Switch global cleanup registration");
+        switch_log_flush();
+        std::exit(3);
+    }
+#endif
     // The forwarder can fail reopening the application proxy after libnx
     // teardown (2001-0132). Let libnx exit with the existing session.
     const bool home=nfs_home_shortcut();

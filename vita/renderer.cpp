@@ -608,8 +608,7 @@ struct GlSceneBackend : SceneLighting {
 };
 
 #ifdef __SWITCH__
-// Share a single entry in newlib's limited atexit table. Both objects
-// must outlive the EGL shutdown callback even on exit during a race.
+// Both objects must outlive EGL shutdown even on exit during a race.
 struct {
     GlSceneBackend::ViewStream stream;
     RaceSceneRenderer<GlSceneBackend> renderer;
