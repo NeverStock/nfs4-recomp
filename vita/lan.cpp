@@ -1022,7 +1022,7 @@ constexpr GraphicsProvider graphics=nullptr;
 // Preserve all eight HUD controls behind Race HUD. Its actual iterators,
 // enabled state, selected item and save data are owned by the original game.
 struct GraphicsMenu {
-#if defined(NFS4_DESKTOP_MESH)
+#if defined(NFS4_DESKTOP_MESH) || defined(__SWITCH__)
     static constexpr unsigned capacity=12;
 #else
     static constexpr unsigned capacity=11;
@@ -1062,10 +1062,11 @@ struct GraphicsMenu {
         }
         total=count;
         if(total<=7)advanced=false;
-        // The four common race settings are preceded by an optional desktop
-        // upscaler. Older providers and unsupported GPUs omit this row.
+        // Keep the optional scaling controls next to the four race settings.
         unsigned race_rows=4;
-#if defined(NFS4_DESKTOP_MESH)
+#if defined(__SWITCH__)
+        if(total==12)race_rows+=2;
+#elif defined(NFS4_DESKTOP_MESH)
         if(total>7&&(!std::strcmp(rows[total-5],"UPSCALER")||!std::strcmp(rows[total-5],"METALFX")))
             ++race_rows;
 #endif

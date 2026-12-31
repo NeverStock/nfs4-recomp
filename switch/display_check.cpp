@@ -17,7 +17,7 @@ int main(){
     const auto dir=fs::temp_directory_path()/("nfs4-display-"+std::to_string(nonce));
     assert(fs::create_directory(dir));
     const auto path=(dir/"graphics.cfg").string();
-    char rows[11][32]{};
+    char rows[12][32]{};
     auto check=[&](bool defaults){
         assert(graphics_options(-1,0,rows,7)==6);
         const char* values[]={
@@ -63,6 +63,39 @@ int main(){
     assert(!std::strcmp(rows[7],"DRAW DISTANCE|100%"));
     assert(!std::strcmp(rows[8],"FOG DISTANCE|100%"));
     assert(!std::strcmp(rows[9],"RIVAL MODELS|AUTO"));
+#ifdef __SWITCH__
+    // Older configs omit both scale settings. A caller with 10 or 11 rows
+    // retains the original compact layout, while Race Graphics requests 12.
+    assert(!rows[10][0]&&!rows[11][0]);
+    assert(graphics_options(-1,0,rows,12)==12);
+    assert(!std::strcmp(rows[6],"UPSCALER|OFF"));
+    assert(!std::strcmp(rows[7],"SCALE QUALITY|QUALITY"));
+    assert(!std::strcmp(rows[8],"ANTI-ALIASING|OFF"));
+    assert(!std::strcmp(rows[9],"DRAW DISTANCE|100%"));
+    assert(!std::strcmp(rows[10],"FOG DISTANCE|100%"));
+    assert(!std::strcmp(rows[11],"RIVAL MODELS|AUTO"));
+    for(auto mode:{"BILINEAR","BICUBIC","FSR 1","OFF"}){
+        graphics_options(6,1,rows,12);
+        assert(rows[6]==std::string("UPSCALER|")+mode);
+        assert(!display.aa&&display.upscale_quality==1);
+    }
+    graphics_options(6,-1,rows,12);
+    assert(nfs4vita::last=="Graphics upscaler=3 saved");
+    for(auto quality:{"ULTRA","PERFORMANCE","BALANCED","QUALITY"}){
+        graphics_options(7,-1,rows,12);
+        assert(rows[7]==std::string("SCALE QUALITY|")+quality);
+        assert(!std::strcmp(rows[6],"UPSCALER|FSR 1"));
+    }
+    graphics_options(7,1,rows,12);
+    assert(nfs4vita::last=="Graphics upscale_quality=2 saved");
+    for(int i=8;i<12;++i)graphics_options(i,1,rows,12);
+    load_graphics(path.c_str());
+    assert(display.upscaler==3&&display.upscale_quality==2);
+    assert(display.aa==1&&race_options.draw==125&&race_options.fog==125&&race_options.max_rivals);
+    for(int i=8;i<12;++i)graphics_options(i,-1,rows,12);
+#else
+    assert(graphics_options(-1,0,rows,12)==10);
+#endif
     graphics_options(6,-1,rows,11);
 #ifdef __SWITCH__
     assert(!std::strcmp(rows[6],"ANTI-ALIASING|FXAA"));
@@ -90,9 +123,13 @@ int main(){
     assert(race_options.draw==400&&race_options.fog==200);
     graphics_options(6,1,rows,11);
     assert(!display.aa);
-    std::ofstream(path)<<"anti_aliasing=999\ndraw_distance=500\nfog_distance=300\nmax_rivals=2\n";
+    std::ofstream(path)<<"anti_aliasing=999\ndraw_distance=500\nfog_distance=300\nmax_rivals=2\n"
+                         "upscaler=4\nupscale_quality=999\nupscaler=-1\nupscale_quality=2x\n";
     load_graphics(path.c_str());
     assert(!display.aa&&race_options.draw==100&&race_options.fog==100&&!race_options.max_rivals);
+#ifdef __SWITCH__
+    assert(display.upscaler==0&&display.upscale_quality==1);
+#endif
     fs::remove(path);fs::remove(path+".bak");
     assert(fs::remove(dir));
     // A missing SD directory leaves the live setting in effect.

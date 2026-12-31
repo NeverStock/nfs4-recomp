@@ -22,6 +22,18 @@ constexpr Option options[]={
     {&DisplayOptions::linear_3d,    "linear_3d",    "3D FILTER",    "POINT","LINEAR"}
 };
 constexpr unsigned option_count=sizeof(options)/sizeof(options[0]);
+#ifdef __SWITCH__
+struct UpscaleOption {
+    unsigned DisplayOptions::*value;
+    const char *key,*label;
+    std::array<const char*,4> modes;
+};
+constexpr UpscaleOption upscale_options[]={
+    {&DisplayOptions::upscaler,"upscaler","UPSCALER",{"OFF","BILINEAR","BICUBIC","FSR 1"}},
+    {&DisplayOptions::upscale_quality,"upscale_quality","SCALE QUALITY",{"ULTRA","QUALITY","BALANCED","PERFORMANCE"}}
+};
+constexpr unsigned upscale_count=sizeof(upscale_options)/sizeof(upscale_options[0]);
+#endif
 constexpr const char* aa_modes[]={
 #if defined(__SWITCH__)
     "OFF","FXAA FAST","FXAA"
@@ -67,6 +79,10 @@ void load_graphics(const char* path){
         if(*v&&std::strlen(v)<=3&&std::strspn(v,"0123456789")==std::strlen(v)){
             unsigned value=0;
             for(auto p=v;*p;++p)value=value*10+(*p-'0');
+#ifdef __SWITCH__
+            for(const auto& item:upscale_options)
+                if(!std::strcmp(line,item.key)&&value<item.modes.size())display.*item.value=value;
+#endif
             for(unsigned i=0;i<4;++i)
                 if(!std::strcmp(line,race_keys[i]))set_race_value(i,value);
         }
@@ -84,6 +100,10 @@ bool save_graphics(){
     bool ok=true;
     for(const auto& item:options)
         if(std::fprintf(f,"%s=%d\n",item.key,int(display.*item.value))<0)ok=false;
+#ifdef __SWITCH__
+    for(const auto& item:upscale_options)
+        if(std::fprintf(f,"%s=%u\n",item.key,display.*item.value)<0)ok=false;
+#endif
     for(unsigned i=0;i<4;++i)
         if(std::fprintf(f,"%s=%u\n",race_keys[i],race_value(i))<0)ok=false;
     if(std::fclose(f)!=0||!ok){std::remove(temp.c_str());return false;}
@@ -103,7 +123,12 @@ bool save_graphics(){
 
 unsigned graphics_options(int index,int delta,char (*rows)[32],unsigned capacity){
     if(!rows)return 0;
-    const unsigned n=capacity<option_count?capacity:capacity>=option_count+4?option_count+4:option_count;
+    // Never return half a set of race rows to a caller with a smaller buffer.
+    unsigned aa_index=option_count;
+#ifdef __SWITCH__
+    if(capacity>=option_count+upscale_count+4)aa_index+=upscale_count;
+#endif
+    const unsigned n=capacity<option_count?capacity:capacity>=aa_index+4?aa_index+4:option_count;
     if(unsigned(index)<n&&(delta==-1||delta==1)){
         const char* key;
         unsigned value;
@@ -112,8 +137,16 @@ unsigned graphics_options(int index,int delta,char (*rows)[32],unsigned capacity
             flag=!flag;
             key=options[index].key;
             value=flag;
+#ifdef __SWITCH__
+        }else if(unsigned(index)<aa_index){
+            const auto& item=upscale_options[index-option_count];
+            auto& mode=display.*item.value;
+            mode=(mode+item.modes.size()+delta)%item.modes.size();
+            key=item.key;
+            value=mode;
+#endif
         }else{
-            const unsigned i=index-option_count;
+            const unsigned i=index-aa_index;
             key=race_keys[i];
             value=race_value(i);
             if(i==0)value=(value+aa_count+delta)%aa_count;
@@ -133,7 +166,13 @@ unsigned graphics_options(int index,int delta,char (*rows)[32],unsigned capacity
         std::snprintf(rows[i],32,"%s|%s",item.label,display.*item.value?item.on:item.off);
     }
     if(n>option_count){
-        auto* extra=rows+option_count;
+#ifdef __SWITCH__
+        for(unsigned i=option_count;i<aa_index;++i){
+            const auto& item=upscale_options[i-option_count];
+            std::snprintf(rows[i],32,"%s|%s",item.label,item.modes[display.*item.value]);
+        }
+#endif
+        auto* extra=rows+aa_index;
         std::snprintf(extra[0],32,"ANTI-ALIASING|%s",aa_modes[display.aa]);
         if(race_options.draw==RaceOptions::unlimited)std::strcpy(extra[1],"DRAW DISTANCE|UNLIMITED");
         else std::snprintf(extra[1],32,"DRAW DISTANCE|%u%%",race_options.draw);

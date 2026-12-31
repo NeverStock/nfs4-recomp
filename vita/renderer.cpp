@@ -57,7 +57,15 @@ constexpr int width=960,height=544;
 #endif
 struct GpuVertex{float pos[2],w,depth,color[3],clut,page,bounds[4],uv[2];};
 struct Rect {int x=0,y=0,w=0,h=0;};
-struct Target {Rect view;unsigned stamp=0,scene=0;GLuint color=0,fbo=0,depth=0;bool valid=false,wide=false,changed=false;};
+struct Target {
+    Rect view;
+    unsigned stamp=0,scene=0;
+    GLuint color=0,fbo=0,depth=0;
+    bool valid=false,wide=false,changed=false;
+    // View is in game coordinates. A camera can rasterize into a smaller
+    // surface while both display pages and the HUD stay at native size.
+    int pixel_w=width,pixel_h=height;
+};
 Rect display{0,0,320,240},dirty{0,0,1024,512};
 bool active=false,rgb24=false;
 GLenum target_depth_format=GL_DEPTH_COMPONENT16;
@@ -75,21 +83,36 @@ struct Uniforms {
 const float quad[]={-1,-1,1,-1,-1,1,1,1};
 unsigned scene_draws=0,guest_draws=0,presents=0,scene_updates=0,displayed_scenes=0;
 u32 scene_number=0,last_displayed=0;
-GLuint compile(GLenum type,const char *src){
+GLuint compile(GLenum type,const char *src,bool optional=false){
     auto id=glCreateShader(type);glShaderSource(id,1,&src,nullptr);glCompileShader(id);
     GLint ok=0;glGetShaderiv(id,GL_COMPILE_STATUS,&ok);
-    if(!ok){char log[2048]{};glGetShaderInfoLog(id,sizeof(log),nullptr,log);log_line("Shader: %.185s",log);unavailable("GLES shader compilation",type);}
+    if(!ok){
+        char log[2048]{};glGetShaderInfoLog(id,sizeof(log),nullptr,log);log_line("Shader: %.185s",log);
+        glDeleteShader(id);
+        if(optional)return 0;
+        unavailable("GLES shader compilation",type);
+    }
     return id;
 }
-GLuint program(const char *vs,const char *fs,bool prim=false){
-    auto p=glCreateProgram(),v=compile(GL_VERTEX_SHADER,vs),f=compile(GL_FRAGMENT_SHADER,fs);
+GLuint program(const char *vs,const char *fs,bool prim=false,bool optional=false){
+    auto v=compile(GL_VERTEX_SHADER,vs,optional);
+    if(!v)return 0;
+    auto f=compile(GL_FRAGMENT_SHADER,fs,optional);
+    if(!f){glDeleteShader(v);return 0;}
+    auto p=glCreateProgram();
     glAttachShader(p,v);glAttachShader(p,f);
     const char *attribs[]={"inPos","inW","inInvDepth","inColorF","inClutF","inTexpageF","inUvBounds","inUV"};
     if(prim){for(unsigned i=0;i<8;++i)glBindAttribLocation(p,i,attribs[i]);}
     else glBindAttribLocation(p,0,"aPos");
     glLinkProgram(p);GLint ok=0;glGetProgramiv(p,GL_LINK_STATUS,&ok);
-    if(!ok){char log[2048]{};glGetProgramInfoLog(p,sizeof(log),nullptr,log);log_line("Program: %.185s",log);unavailable("GLES program link");}
-    glDeleteShader(v);glDeleteShader(f);return p;
+    glDeleteShader(v);glDeleteShader(f);
+    if(!ok){
+        char log[2048]{};glGetProgramInfoLog(p,sizeof(log),nullptr,log);log_line("Program: %.185s",log);
+        glDeleteProgram(p);
+        if(optional)return 0;
+        unavailable("GLES program link");
+    }
+    return p;
 }
 GLuint texture(unsigned unit,int w,int h,bool smooth=false){
     GLuint tex;glGenTextures(1,&tex);glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,tex);
@@ -157,22 +180,27 @@ void blit(GLuint tex,Rect src,int sw,int sh,bool flip,bool movie=false,bool race
     glEnableVertexAttribArray(0);glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,0,quad);
     glDrawArrays(GL_TRIANGLE_STRIP,0,4);
 }
-void allocate(Target& rt) {
-    if(rt.color)return;
+bool create_surface(Target& rt,bool with_depth=true) {
 #ifdef __SWITCH__
     // The 4:3 menu blits 1280 columns to 960. Filter the resolved image,
     // never the indexed VRAM words. The race still presents at 1:1.
-    rt.color=texture(0,width,height,true);
+    rt.color=texture(0,rt.pixel_w,rt.pixel_h,true);
 #else
     rt.color=texture(0,width,height);
 #endif
     glGenFramebuffers(1,&rt.fbo);glBindFramebuffer(GL_FRAMEBUFFER,rt.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,rt.color,0);
-    glGenRenderbuffers(1,&rt.depth);glBindRenderbuffer(GL_RENDERBUFFER,rt.depth);
-    glRenderbufferStorage(GL_RENDERBUFFER,target_depth_format,width,height);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,rt.depth);
-    if(stencil_available)glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_STENCIL_ATTACHMENT,GL_RENDERBUFFER,rt.depth);
-    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)unavailable("native scene framebuffer");
+    if(with_depth){
+        glGenRenderbuffers(1,&rt.depth);glBindRenderbuffer(GL_RENDERBUFFER,rt.depth);
+        glRenderbufferStorage(GL_RENDERBUFFER,target_depth_format,rt.pixel_w,rt.pixel_h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,rt.depth);
+        if(stencil_available)glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_STENCIL_ATTACHMENT,GL_RENDERBUFFER,rt.depth);
+    }
+    return rt.color&&rt.fbo&&(!with_depth||rt.depth)&&
+           glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+}
+void allocate(Target& rt) {
+    if(!rt.color&&!create_surface(rt))unavailable("native scene framebuffer");
 }
 bool overlaps(Rect a,Rect b){return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;}
 Target *target(const Style& s){
@@ -268,7 +296,7 @@ void flush_batch(){
 #endif
     if(batch.vertices.empty())return;
     glBindFramebuffer(GL_FRAMEBUFFER,batch.target->fbo);
-    glViewport(0,0,width,height);
+    glViewport(0,0,batch.target->pixel_w,batch.target->pixel_h);
 #ifdef __SWITCH__
     if(batch.effect){
         scene_mask(false,batch.effect_car,batch.effect_decal);
@@ -585,6 +613,7 @@ std::vector<RaceEffect> race_effects;
 #endif
 #ifdef __SWITCH__
 #include "../switch/graphics.inc"
+#include "../switch/upscale.inc"
 #endif
 }
 
@@ -595,6 +624,7 @@ void switch_loaded_maps(u32 first,u32 end){
     env_begin=first;env_end=end;
 }
 void switch_prepare_maps(Memory& m){
+    race_scale.prepare();
     if(game_cpu&&env_begin&&env_end>env_begin)
         race_renderer.prepare_maps(m,game_cpu->GP,env_begin,env_end);
     env_begin=env_end=0;
@@ -608,6 +638,7 @@ void switch_prepare_maps(Memory& m){
 #endif
 void release_race_scene(){
 #ifdef __SWITCH__
+    race_scale.release();
     end_pause_copy();
     const bool loaded=race_renderer.loaded();
 #endif
@@ -653,7 +684,7 @@ void draw_race_scene(int,Memory& m,const RaceSceneFrame& frame){
     for(const auto& effect:race_effects)if(effect.count>=3&&effect.points[0].owner)layers+=effect.count-2;
     race_renderer.draw(m,frame,view.w,view.h,scene_number,frame.direct_effects+race_effects.size(),[]{
         glBindFramebuffer(GL_FRAMEBUFFER,race_target->fbo);
-        glViewport(0,0,width,height);
+        glViewport(0,0,race_target->pixel_w,race_target->pixel_h);
         glDisable(GL_SCISSOR_TEST);
         glDepthMask(GL_TRUE);
         glClear(GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
@@ -829,6 +860,7 @@ void graphics_begin_camera(){flush_batch();camera_start=true;}
 // the native race image. Cache it once, before any menu overlay is drawn.
 bool graphics_pause_copy(int x,int y,int w,int h,int dx,int dy){
     if(!active||rgb24||!scene_number||w<=0||h<=0)return false;
+    race_scale.finish();
     auto contains=[&](const Rect& page,int l,int t){
         return l>=page.x&&t>=page.y&&l+w<=page.x+page.w&&t+h<=page.y+page.h;
     };
@@ -867,6 +899,9 @@ void graphics_target(int x,int y,int w,int h){
     flush_batch();
     for(auto& t:targets)if(t.stamp&&x==t.view.x&&y==t.view.y&&w==t.view.w&&h==t.view.h){t.stamp=++stamp;return;}
     auto& t=*std::min_element(targets.begin(),targets.end(),[](const Target& a,const Target& b){return a.stamp<b.stamp;});
+#ifdef __SWITCH__
+    if(race_scale.page==&t)race_scale.finish();
+#endif
     t.view=region;t.stamp=++stamp;t.valid=false;
 }
 void graphics_view(int x,int y,int w,int h,bool movie){
@@ -888,6 +923,9 @@ unsigned graphics_scene_number(){
 void graphics_begin_scene(){
     flush_batch();
 #ifdef __SWITCH__
+    race_scale.finish();
+    race_scale.prepare();
+    race_scale.awaiting_camera=race_scale.mode!=0;
     if(pause_scene){
         // Retire the last overlay before the first view after a pause,
         // including the final view before returning to the menu.
@@ -910,6 +948,9 @@ void graphics_vram_change(int x,int y,int w,int h){
     if(x<0 || y<0 || x+w>1024 || y+h>512){x=y=0;w=1024;h=512;}
     flush_batch();
     Rect change{x,y,w,h};
+#ifdef __SWITCH__
+    if(race_scale.page&&overlaps(change,race_scale.page->view))race_scale.finish();
+#endif
     invalidate_page_regions(x,y,w,h);
     if(!dirty.w)dirty=change;
     else{int r=std::max(x+w,dirty.x+dirty.w),b=std::max(y+h,dirty.y+dirty.h);dirty.x=std::min(x,dirty.x);dirty.y=std::min(y,dirty.y);dirty.w=r-dirty.x;dirty.h=b-dirty.y;}
@@ -930,6 +971,8 @@ bool graphics_draw(const Vertex *points,int count,const Style& s,u32 command,boo
     auto view=rt->view;
 #ifdef __SWITCH__
     if(rt->wide!=bool(Display_RaceActive))rt->valid=false;
+    if(race_scale.mode)rt=race_scale.select(rt,Display_RaceActive&&!pause_scene&&!drawing_hud());
+    const int width=rt->pixel_w,height=rt->pixel_h;
 #endif
     if(batch.target!=rt || !rt->valid || rt->scene!=scene_number || dirty.w)flush_batch();
     upload();allocate(*rt);
@@ -1146,6 +1189,8 @@ void graphics_finish_camera_draws(){
     if(active&&!pause_scene){
         const auto start=SceneTimes::Clock::now();
         flush_batch();
+        race_scale.finish();
+        race_scale.awaiting_camera=false;
         glFlush();
         scene_times.flush+=SceneTimes::ms(start,SceneTimes::Clock::now());
     }
@@ -1158,6 +1203,8 @@ bool graphics_present(u32 *capture){
     if(!active)return false;
     flush_batch();
 #ifdef __SWITCH__
+    if(race_scale.page&&race_scale.page->view.x==display.x&&race_scale.page->view.y==display.y)
+        race_scale.finish();
     // Movie frames are uploaded directly from their packed RGB rows.
     if(!rgb24)upload();
 #else

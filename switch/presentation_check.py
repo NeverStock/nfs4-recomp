@@ -20,11 +20,14 @@ def test_source():
         gl.region('const float quad[]', 'unsigned scene_draws=') +
         gl.region('GLuint texture(', 'void upload(') +
         (gl.ROOT/'switch/presentation.inc').read_text(encoding='utf-8') +
-        '\n#define __SWITCH__\n' + gl.region('void blit(', 'void allocate(') +
+        '\n#define __SWITCH__\n' + gl.region('void blit(', 'bool create_surface(') +
         gl.region('bool active=false,rgb24=false;', 'EGLDisplay device;') +
         'unsigned scene_number=1;\n' +
-        gl.region('void allocate(', 'bool overlaps(') +
+        gl.region('bool create_surface(', 'bool overlaps(') +
         gl.region('static GLuint pause_image=', '#endif\nvoid blit(') +
+        'namespace shader {constexpr char FullscreenVs120[]=R"GLSL(' + shader['FullscreenVs120'] + ')GLSL";}\n' +
+        (gl.ROOT/'switch/upscale.inc').read_text(encoding='utf-8').replace(
+            '#include "upscale_shaders.inc"', '#include "../switch/upscale_shaders.inc"') + '\n' +
         gl.region('bool graphics_pause_copy(', '#endif\nvoid graphics_target(') +
         '\n#undef __SWITCH__\n' +
         'const char* vs=R"GLSL(' + shader['FullscreenVs120'] + ')GLSL";\n' +
@@ -200,12 +203,90 @@ void check_pages(){
     assert(!glGetError());
     glBindFramebuffer(GL_FRAMEBUFFER,0);
     puts("Switch pause background preserved across alternating pages");
+    // Reuse the real page, depth and post-processing code. A HUD transition
+    // must resolve exactly once, without overwriting the other display page.
+    auto& prefs=nfs4::graphics::display;
+    race_scale.prepare();
+    assert(!race_scale.mode&&!race_scale.scene.color&&!race_scale.intermediate.color);
+    race_scale.release();
+    // Simulate a driver refusing the extra depth surface. The race must
+    // keep its native page, without retrying allocation every frame.
+    prefs.upscaler=3;
+    const auto supported_depth=target_depth_format;
+    target_depth_format=0;
+    race_scale.prepare();
+    target_depth_format=supported_depth;
+    assert(!race_scale.mode&&!race_scale.scene.color&&!race_scale.scene.depth);
+    assert(!race_scale.scene.fbo&&!race_scale.intermediate.color);
+    race_scale.prepare();
+    assert(!race_scale.mode&&race_scale.select(&targets[0],true)==&targets[0]);
+    assert(glIsTexture(targets[0].color)&&glGetError()==GL_NO_ERROR);
+    race_scale.release();
+    puts("PASS Switch native fallback on failed upscaler initialization");
+    const int sizes[][2]={{992,558},{854,480},{752,423},{640,360}};
+    for(unsigned mode=1;mode<=3;++mode)for(unsigned q=0;q<4;++q){
+        prefs.upscaler=mode;
+        prefs.upscale_quality=q;
+        race_scale.prepare();
+        assert(race_scale.mode==mode);
+        const auto temp=race_scale.scene.color,extra=race_scale.intermediate.color;
+        assert(temp&&!!extra==(mode==3));
+        race_scale.prepare();
+        assert(race_scale.scene.color==temp);
+        for(unsigned i=0;i<3;++i){
+            auto& page=targets[i%2];
+            race_scale.awaiting_camera=true;
+            auto* camera=race_scale.select(&page,true);
+            assert(camera!=&page&&camera==race_scale.select(&page,true));
+            assert(camera->pixel_w==sizes[q][0]&&camera->pixel_h==sizes[q][1]);
+            assert(camera->depth&&camera->view.y==page.view.y);
+            glBindFramebuffer(GL_FRAMEBUFFER,camera->fbo);
+            glViewport(0,0,camera->pixel_w,camera->pixel_h);
+            glDisable(GL_SCISSOR_TEST);
+            glClearColor(1,0,i%2,1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(0,0,camera->pixel_w,camera->pixel_h/2);
+            glClearColor(0,1,i%2,1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            camera->scene=100+i;
+            assert(race_scale.select(&page,false)==&page);
+            assert(!race_scale.page&&page.scene==100+i&&page.changed);
+            GLint vp[4],fb;
+            glGetIntegerv(GL_VIEWPORT,vp);
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING,&fb);
+            assert(unsigned(fb)==page.fbo&&vp[2]==1280&&vp[3]==720);
+            // A one-pixel HUD detail stays on the native page after presentation.
+            glEnable(GL_SCISSOR_TEST);glScissor(4,4,1,1);
+            glClearColor(1,1,1,1);glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_SCISSOR_TEST);
+            race_scale.finish();
+            u8 rgb[8]{};
+            glReadPixels(4,4,2,1,GL_RGBA,GL_UNSIGNED_BYTE,rgb);
+            assert(rgb[0]==255&&rgb[1]==255&&rgb[2]==255);
+            assert(rgb[4]==0&&rgb[5]==255&&rgb[6]==255*(i%2));
+            glReadPixels(4,height-1,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgb);
+            assert(rgb[0]==255&&rgb[1]==0&&rgb[2]==255*(i%2));
+            if(i){
+                glBindFramebuffer(GL_FRAMEBUFFER,targets[1-i%2].fbo);
+                glReadPixels(4,4,2,1,GL_RGBA,GL_UNSIGNED_BYTE,rgb);
+                assert(rgb[6]==255*(1-i%2));
+            }
+            assert(!glGetError());
+        }
+        race_scale.release();
+        assert(!glIsTexture(temp)&&(!extra||!glIsTexture(extra)));
+    }
+    prefs={};
+    puts("PASS all 12 camera upscales, alternating pages, orientation and native HUD");
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
     glViewport(0,0,width,height);
 }
 '''
     main = gl.code.replace('int test(){', source+'\nint test(){', 1)
     assert '    init_light_program();' in main
-    return ('#include <cstring>\n#include <vector>\n#include "../shared/graphics/display_options.hpp"\n' +
+    return ('#include <cstring>\n#include <vector>\n#define __SWITCH__\n'
+            '#include "../shared/graphics/display_options.hpp"\n#undef __SWITCH__\n' +
             main.replace('    init_light_program();', '    check_pages();\n    init_light_program();', 1))
 
 

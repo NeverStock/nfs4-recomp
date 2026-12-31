@@ -26,6 +26,8 @@ display settings. Press B there to return to graphics.
 | Race Graphics → Draw Distance | 75%, 100%, 125%, 150%, 200%, 300%, 400%, Unlimited | 100% |
 | Race Graphics → Fog Distance | 75%, 100%, 125%, 150%, 200%, Off | 100% |
 | Race Graphics → Rival Models | Auto or Max | Auto |
+| Race Graphics → Upscaler | Off, Bilinear, Bicubic, FSR 1 | Off |
+| Race Graphics → Scale Quality | Ultra, Quality, Balanced, Performance | Quality |
 
 FXAA filters the final race frame. Draw Distance scales the track visibility
 range and Fog Distance adjusts daytime haze. At 100% the radius matches the
@@ -39,9 +41,30 @@ Fog Distance to 200% or Off to see farther in daylight. Max loads player
 models for racers and patrol cars at race start, with shared interior
 textures. Higher settings can reduce the frame rate.
 
-Movie and race options affect the next matching scene. The render target
-remains 1280 × 720 with vertical sync. Graphics preferences are independent
-of the two game memory cards.
+Movie and race options affect the next matching scene. The output stays at
+1280 × 720 with vertical sync. Graphics preferences are independent of the
+two game memory cards.
+
+### Race upscaling
+
+Choose **Game Options → Display → Race Graphics → Upscaler**. Off keeps the
+race at 1280 × 720 and ignores Scale Quality. With a filter enabled, the game
+renders the race scene at the selected size and upscales it before drawing
+the HUD at 1280 × 720. Menus and movies keep their own display settings.
+You can change filters before the next race without restarting the game.
+
+| Scale Quality | Race scene |
+| --- | --- |
+| Ultra | 992 × 558 |
+| Quality | 854 × 480 |
+| Balanced | 752 × 423 |
+| Performance | 640 × 360 |
+
+Bilinear has the lowest filter cost. Bicubic uses Catmull–Rom interpolation.
+FSR 1 reconstructs edges and sharpens the image in a second pass (EASU and
+RCAS). It uses only the current frame. A smaller scene reduces pixel work,
+but the filter also takes GPU time. If a filter fails to initialize, the
+game logs the failure and renders the race at native resolution.
 
 ## Install
 
@@ -228,5 +251,7 @@ AArch64 bare-metal compiler. The target headers, runtime and libraries
 still come from devkitPro. The Windows build used Arm GNU 15.2.
 
 Run `python3 switch/graphics_check.py --help` for host GLES regression
-tests. These exercise the light shaders and sun visibility using a desktop
+tests. Use `switch/upscale_shader_check.py` for filter accuracy and
+`switch/presentation_check.py` for the race surfaces and native HUD across
+all twelve filter and quality combinations. These tests use a desktop
 graphics driver. The NRO itself needs a separate console test.

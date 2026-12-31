@@ -7,6 +7,10 @@ struct DisplayOptions {
     bool smooth_ui=true,stretch_menu=false,wide_hud=true;
     bool smooth_movies=true,stretch_movies=false,linear_3d=true;
     unsigned aa=0;
+#ifdef __SWITCH__
+    // Keep legacy configurations at native resolution until the user opts in.
+    unsigned upscaler=0,upscale_quality=1;
+#endif
 
     bool use_full_width(bool wide,bool movie) const {
         return wide||(movie?stretch_movies:stretch_menu);

@@ -77,6 +77,10 @@ Choose **Game Options → Display → Race Graphics → Upscaler**. The default 
 
 Temporal modes use previous frames to reconstruct the scene, then draw the HUD separately. Camera cuts reset the history. FSR and DLSS frame generation are disabled. FSR 2 or later and DLSS require texture sharing and synchronization between OpenGL and Direct3D 12 on the same adapter. The menu lists available modes. Set `NFS4_UPSCALE_TRACE=1` to log mode, dimensions, processed frames and history resets.
 
+### Nintendo Switch upscaling
+
+Under **Game Options → Display → Race Graphics**, choose **Upscaler** and **Scale Quality**. Off (default) renders at 1280 × 720. Bilinear, Bicubic and FSR 1 upscale the race scene before the game draws the HUD at 1280 × 720. Menus and movies are unaffected. The game saves your choices in `graphics.cfg` and uses them in the next race. See the [Switch resolution table](switch/README.md#race-upscaling) for all four quality levels.
+
 ### macOS display and MetalFX
 
 Open `Need for Speed 4꞉ High Stakes.app` in Finder. The game uses **Metal**. Press F11 (Fn + F11 on some keyboards) to toggle fullscreen. The app keeps the macOS display mode, Retina scale and refresh rate and fills the space on either side of the MacBook camera.

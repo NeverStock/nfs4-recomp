@@ -45,6 +45,7 @@ struct LightRun {
     std::array<LightVertex,6*256> vertices;
     unsigned used=0;
     GLuint target=0;
+    int pixel_w=0,pixel_h=0;
     int left=0,top=0,right=0,bottom=0,blend=0,shape=0;
     bool depth=false;
 } lights;
@@ -59,6 +60,7 @@ bool draw_light(const Target& rt,const Vertex* points,int count,const Style& s){
        std::any_of(points,points+count,[](const Vertex& v){return v.owner||v.decal||v.q!=1;})))return false;
 
     const auto& view=rt.view;
+    const int width=rt.pixel_w,height=rt.pixel_h;
     const float sx=float(width)/view.w,sy=float(height)/view.h;
     const int left=std::max(0,int(std::floor((s.l-view.x)*sx)));
     const int top=std::max(0,int(std::floor((s.t-view.y)*sy)));
@@ -92,6 +94,7 @@ bool draw_light(const Target& rt,const Vertex* points,int count,const Style& s){
        lights.shape!=shape||lights.depth!=depth||lights.used+6>lights.vertices.size()){
         flush_batch();
         lights.target=rt.fbo;
+        lights.pixel_w=width;lights.pixel_h=height;
         lights.left=left;lights.top=top;lights.right=right;lights.bottom=bottom;
         lights.blend=blend;lights.shape=shape;lights.depth=depth;
     }
@@ -103,7 +106,7 @@ void finish_lights(){
     if(!lights.used)return;
     const auto* v=lights.vertices.data();
     glBindFramebuffer(GL_FRAMEBUFFER,lights.target);
-    glViewport(0,0,width,height);
+    glViewport(0,0,lights.pixel_w,lights.pixel_h);
     glEnable(GL_SCISSOR_TEST);
     glScissor(lights.left,lights.top,lights.right-lights.left,lights.bottom-lights.top);
     if(lights.depth)glEnable(GL_DEPTH_TEST);else glDisable(GL_DEPTH_TEST);
