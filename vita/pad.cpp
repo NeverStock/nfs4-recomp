@@ -3,6 +3,7 @@
 #include "simulation_loop.hpp"
 #endif
 #include "controls.hpp"
+#include "look_test.hpp"
 #include "driving_controls.hpp"
 #include "pause_slider.hpp"
 #include "../shared/graphics/ui_rules.hpp"
@@ -341,7 +342,7 @@ static void switch_race_test(Disc& disc){
     const size_t count=std::fread(bytes,1,sizeof(bytes),file);
     const bool complete=std::feof(file)&&!std::ferror(file);
     const bool closed=std::fclose(file)==0;
-    int track=-1,rivals=-1,night=-1,weather=-1;
+    int track=-1,rivals=-1,night=-1,weather=-1,look=-1;
     auto parse=[&](){
         std::string_view rest(bytes,count);
         while(!rest.empty()){
@@ -362,6 +363,7 @@ static void switch_race_test(Disc& disc){
             else if(key=="rivals"&&rivals<0&&value<=3)rivals=value;
             else if(key=="night"&&night<0&&value<=1)night=value;
             else if(key=="weather"&&weather<0&&value<=1)weather=value;
+            else if(key=="look_test"&&look<0&&value<=1)look=value;
             else return false;
         }
         return track>=0;
@@ -378,6 +380,7 @@ static void switch_race_test(Disc& disc){
     test_rivals=unsigned(std::max(0,rivals));
     test_night=std::max(0,night);
     test_weather=std::max(0,weather);
+    look_test::enabled=look==1;
     test_laps=1;
     full_race=true;
     log_line("Switch automatic race track %d rivals %u night %d weather %d laps %u, isolated cards",
@@ -449,6 +452,7 @@ bool race_test_enabled(){
                 if(std::sscanf(option,"resident_indices=%u",&value)==1)resident_indices=value==1;
                 if(std::sscanf(option,"weather=%u",&value)==1&&value<=1)test_weather=int(value);
                 if(std::sscanf(option,"night=%u",&value)==1&&value<=1)test_night=int(value);
+                if(std::sscanf(option,"look_test=%u",&value)==1)look_test::enabled=value==1;
                 if(std::sscanf(option,"mirror=%u",&value)==1&&value<=1)test_mirror=int(value);
 #ifdef NFS4_DIRECT_DRAWS
                 if(std::sscanf(option,"frontend=%u",&value)==1&&value<=5)front_profile::mode=value;
@@ -916,7 +920,7 @@ void refresh_pad(Memory& m) {
     static bool cancelled=false;
     if(pressed||physical.buttons!=0xffff||moved(physical.lx)||moved(physical.ly)||
        moved(physical.rx)||moved(physical.ry))cancelled=true;
-    if(cancelled&&full_race&&!test_cancelled){test_cancelled=true;log_line("Full race cancelled by physical input");}
+    if(cancelled&&full_race&&!test_cancelled){test_cancelled=true;look_test::enabled=false;log_line("Full race cancelled by physical input");}
 #else
     constexpr bool cancelled=false;
 #endif

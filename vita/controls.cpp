@@ -1,4 +1,6 @@
 #include "controls.hpp"
+#include "look_input.hpp"
+#include "look_test.hpp"
 #include "feedback.hpp"
 #include "game.hpp"
 #include "platform.hpp"
@@ -213,13 +215,25 @@ u32 Driving_Steering(u32 original,u32 player) {
     return static_cast<u8>(static_cast<int>(std::nearbyint(axis*127)));
 }
 
-static float yaw(Memory& m,u32 player,float offset=0) {
-    if(player>=2 || m.ReadU32(0x8013e508+4*player))return 0;
-    const auto pad=pad_sample(player);
-    int x=int(pad.rx)-128,y=128-int(pad.ry);
-    if(m.ReadU32(0x801144d0))x=-x;
-    if(x*x+y*y<=21*21)return 0;
-    return std::remainder(std::atan2(float(x),float(y))+offset,6.2831853071795864769f);
+static float yaw(Memory& m,u32 player,u32 owner,u16 mode,u32 view,float offset=0) {
+    if(player>=2)return 0;
+    auto& stick=look::input[player];
+    auto& rotation=look::pending[player];
+    rotation={};
+    if(m.ReadU32(0x8013e508+4*player)){
+        stick={};
+        return 0;
+    }
+    auto pad=pad_sample(player);
+    if(!player&&look_test::enabled&&race_test_enabled())look_test::sample(look::frameNumber,pad);
+    stick.update(look::frameNumber,owner,mode,m.ReadU32(0x801144d0)!=0,
+                 int(pad.rx)-128,128-int(pad.ry),offset);
+    rotation.view=view;rotation.mode=mode;rotation.owner=owner;
+    if(stick.angle!=0){
+        rotation.s=std::sin(stick.angle);
+        rotation.c=std::cos(stick.angle);
+    }
+    return stick.angle+stick.correction;
 }
 static float coord(Memory& m,u32 address){return float(static_cast<int32_t>(m.ReadU32(address)));}
 static void coord(Memory& m,u32 address,float value){m.WriteU32(address,static_cast<int32_t>(std::nearbyint(value)));}
@@ -241,15 +255,23 @@ void Driving_Orbit(Memory& m,u32 player,u32 camera,u32 view) {
     }
     float ax=coord(m,view)-cx,az=coord(m,view+8)-cz;
     float fx=coord(m,car+0x108),fz=coord(m,car+0x110);
-    float angle=yaw(m,player,std::atan2(ax*fz-az*fx,-ax*fx-az*fz));
-    if(angle==0)return;
+    float angle=yaw(m,player,car,mode,view,std::atan2(ax*fz-az*fx,-ax*fx-az*fz));
+    if(angle==0){
+        if(player<2&&look::input[player].angle!=0){
+            look::pending[player].requestedX=int32_t(m.ReadU32(view));
+            look::pending[player].requestedZ=int32_t(m.ReadU32(view+8));
+        }
+        return;
+    }
     float s=std::sin(angle),c=std::cos(angle);
     float dx=ax*c+az*s,dz=az*c-ax*s;
     coord(m,view,cx+dx);
     coord(m,view+8,cz+dz);
+    look::pending[player].requestedX=int32_t(m.ReadU32(view));
+    look::pending[player].requestedZ=int32_t(m.ReadU32(view+8));
     if(!player&&race_test_enabled()){
         static bool logged=false;
-        if(!logged&&pad_sample(0).ry==255){
+        if(!logged&&pad_sample(0).ry==255&&dx*fx+dz*fz>0){
             float dot=dx*fx+dz*fz;
             log_line("Right stick down at scene %u, camera %u, position %s the car",
                      graphics_scene_number(),mode,dot>0?"in front of":"behind");
@@ -258,8 +280,9 @@ void Driving_Orbit(Memory& m,u32 player,u32 camera,u32 view) {
     }
 }
 void Driving_LookFromCar(Memory& m,u32 player,u32 camera,u32 view) {
-    if(m.ReadU16(camera+0x70)>1)return;
-    float angle=yaw(m,player);
+    const auto mode=m.ReadU16(camera+0x70);
+    if(mode>1)return;
+    float angle=yaw(m,player,m.ReadU32(camera),mode,view);
     if(angle==0)return;
     float s=std::sin(angle),c=std::cos(angle);
     for(unsigned i=0;i<12;i+=4) {

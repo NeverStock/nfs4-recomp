@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.7
+
+- Smooth right-stick camera turns and the return to centre on Vita and Switch. Prevent small stick movements from toggling free look near the dead zone or reversing the camera as it passes the rear view.
+- Apply the current camera angle after interpolating vehicle motion and respect camera limits near walls.
+- Add a scripted camera test and a trace checker for both handhelds.
+
+See the [release notes](packaging/releases/v0.2.7.md) for installation and update instructions.
+
 ## 0.2.6
 
 - Smooth camera and vehicle motion on Vita and Switch while keeping physics at 64 Hz. Keep wheels, lights and shadows in sync with the car.

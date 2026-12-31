@@ -149,6 +149,13 @@ the file before the automated drive, isolates both memory cards, and exits
 after 60 frames of results. It ignores steering and menu input during the
 test. Hold Plus and Minus to stop early. Normal launches need no test files.
 
+Add `look_test=1` for a right-stick check during the drive. Use track 3 in
+daylight for the reference run. The game injects 8-bit right-stick samples
+for 820 frames, including the centre threshold, two complete turns in
+opposite directions and small movements around the rear view. Run
+`python tools/check_look_trace.py startup.log` to check the rendered angles
+relative to the moving car. This test does not measure controller hardware.
+
 The portable scene producer samples camera and vehicle motion together.
 Physics still runs at 64 Hz. Each view uses the same sampled pose for the
 body, suspension, wheel contacts, shadows and attached lights. The game

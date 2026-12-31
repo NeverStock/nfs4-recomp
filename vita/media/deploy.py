@@ -111,6 +111,7 @@ def deploy(args,*,heartbeat=None):
             contents=f'track={args.track}' if args.track is not None else 'One race capture'
             if getattr(args,'full_race',False):
                 contents+='\nfull_race=1\n'
+                if getattr(args,'look_test',False):contents+='look_test=1\n'
                 if getattr(args,'audio_compare',False):contents+='audio_compare=1\n'
                 if getattr(args,'laps',None) is not None:
                     contents+=f'\nlaps={args.laps}\n'
@@ -228,6 +229,7 @@ if __name__=='__main__':
     p.add_argument('--by-slice',action='store_true',help='interpret --sample-scenes as forward track slices')
     p.add_argument('--capture-replay',action='store_true',help='open and capture the replay after results')
     p.add_argument('--look-right',nargs=2,type=int,metavar=('FIRST','END'),help='side camera interval during custom sampling')
+    p.add_argument('--look-test',action='store_true',help='exercise right-stick orbit and record rendered camera angles during a full race')
     p.add_argument('--motion-capture',action='store_true',help='save native menu and driving frames for visual checks')
     p.add_argument('--laps',type=int,choices=(1,2),help='override the two-lap full race test')
     p.add_argument('--return-menu',action='store_true',help='confirm results and check another 120 menu frames')
@@ -242,6 +244,8 @@ if __name__=='__main__':
     p.add_argument('--native-geometry',action='store_true',help='submit road and car polygons directly to GXM')
     p.add_argument('--native-scene',action='store_true',help='build road and cars from source geometry in GXM')
     args=p.parse_args()
+    if args.look_test and (not args.full_race or args.motion_capture or args.lan):
+        p.error('--look-test requires --full-race without --motion-capture or LAN')
     if args.audio_compare and not args.full_race:
         p.error('--audio-compare requires --full-race')
     if args.save_test and (not args.test_drive or args.track is None or args.motion_capture or args.full_race or args.issue_test or args.frontend):

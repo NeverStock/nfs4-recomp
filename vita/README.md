@@ -402,6 +402,14 @@ pressed or a physical stick is moved. It exercises steering and instant look-bac
 counts unique rendered scenes per measurement interval.
 Host saves are isolated under `build/vita/host/`.
 
+For the portable camera test, add `--look-test` to
+`--launch --test-drive --track 3 --native-scene --full-race --laps 1 --night 0 --weather 0`.
+This writes `look_test=1` to the one-shot marker. During the drive, 820
+scripted right-stick samples exercise the centre threshold, both directions
+of rotation, shallow rear deflection and release. Run
+`python tools/check_look_trace.py startup.log` to compare the final camera
+and car poses. The synthetic samples do not measure physical stick drift.
+
 To inspect motion on the device, add `--motion-capture` to a deployment with
 `--launch --test-drive --track 6 --native-scene`. Choose a track explicitly.
 The development build writes four menu images and six driving images as

@@ -2,6 +2,8 @@
 #include "../shared/graphics/presentation_clock.hpp"
 #include "platform.hpp"
 #include "projected_state.hpp"
+#include "look_input.hpp"
+#include "look_test.hpp"
 #include <cmath>
 #include <cstring>
 
@@ -17,10 +19,31 @@ bool rawView=false;
 // All snapshots belong to the scene producer. The GPU worker only sees
 // the sealed commands. No pointer into guest memory survives a world view.
 struct Eye {
-    PoseHistory<12> poses;
+    PoseHistory<15> poses; // eye, axes and the XYZ orbit pivot
     u32 owner=0,mode=0,last=0;
 };
 Eye eyes[2][4];
+
+// World-space orbit for a chase camera, local right/forward rotation for
+// the cockpit. Rotate displacements, never large absolute map coordinates.
+void rotate_view(Lane* v,const look::Rotation& r,bool mirror,bool undo){
+    const float c=r.c,s=undo?-r.s:r.s;
+    if(r.mode<=1){
+        const float local=mirror?-s:s;
+        for(int i=3;i<6;++i){
+            const float x=v[i],z=v[i+6];
+            v[i]=Lane(std::nearbyint(x*c-z*local));
+            v[i+6]=Lane(std::nearbyint(z*c+x*local));
+        }
+        return;
+    }
+    for(int i=0;i<12;i+=3){
+        const auto px=i?0:v[12],pz=i?0:v[14];
+        const float x=float(std::int64_t(v[i])-px),z=float(std::int64_t(v[i+2])-pz);
+        v[i]=Lane(std::int64_t(px)+std::lround(x*c+z*s));
+        v[i+2]=Lane(std::int64_t(pz)+std::lround(z*c-x*s));
+    }
+}
 
 bool cut(const Lane* a,const Lane* b){
     if(!a)return false;
@@ -90,6 +113,27 @@ struct DistanceCheck {
     }
 };
 DistanceCheck cameraCheck,playerCheck;
+
+struct LookTrace {
+    Lane x,z,fx,fz;
+    bool valid=false,blocked=false;
+    void record(Memory& m,u32 car){
+        if(!valid||!car)return;
+        valid=false;
+        PadSample pad;
+        if(!look_test::sample(frame,pad))return;
+        const Lane cx=Lane(m.ReadU32(car+0xa0)),cz=Lane(m.ReadU32(car+0xa8));
+        const float dx=float(std::int64_t(cx)-x),dz=float(std::int64_t(cz)-z);
+        const float heading=std::atan2(float(Lane(m.ReadU32(car+0x108))),float(Lane(m.ReadU32(car+0x110))));
+        auto degrees=[](float a){return int(std::lround(std::remainder(a,look::turn)*360000.f/look::turn));};
+        // Angles in millidegrees: filtered input, displayed arm and view
+        // relative to the displayed car, and car heading in world space.
+        log_line("Look %u %u %u %u %d %d %d %d %d %d %d",frame,clock.last,pad.rx,pad.ry,
+            degrees(look::input[0].angle),degrees(std::atan2(dx,dz)-heading),
+            degrees(std::atan2(float(fx),float(fz))-heading),degrees(heading),cx,cz,int(blocked));
+    }
+};
+LookTrace trace;
 
 // Only inputs to DrawC, wheel contact, light and shadow placement. Mutable
 // render outputs (wheel spin, light caches, visibility, etc.) stay intact.
@@ -186,6 +230,7 @@ void motion_reset(){
     testing=false;
     presentation::clock.reset();
     frame=0;
+    look::begin(0);
     invalidate();
 }
 
@@ -194,6 +239,8 @@ void motion_frame(Memory& m){
     if(!frame)testing=race_test_enabled();
     else if(testing&&frame%1024==0)report();
     ++frame;
+    look::begin(frame);
+    trace.valid=false;
     rawView=false;
 #ifdef __vita__
     constexpr float cadence=64.f*1.001f/60.f;
@@ -223,8 +270,21 @@ void motion_camera(Memory& m,u32 player,u32 view){
     const u32 camera=0x80110570+272*player;
     const u32 mode=m.ReadU16(camera+0x70),owner=m.ReadU32(camera);
     auto& eye=eyes[player][id];
-    Lane raw[12],shown[12];
-    std::memcpy(raw,base,sizeof(raw));
+    Lane raw[15]{},shown[15];
+    std::memcpy(raw,base,48);
+    const auto& r=look::pending[player];
+    const auto& stick=look::input[player];
+    const bool driving=r.view==view&&r.owner==owner&&r.mode==mode;
+    const bool turning=driving&&(r.s!=0||r.c!=1);
+    const bool blocked=turning&&mode>=2&&(raw[0]!=r.requestedX||raw[2]!=r.requestedZ);
+    if(owner&&mode>=2&&mode<=7){
+        raw[12]=Lane(m.ReadU32(owner+0xa0));
+        raw[13]=Lane(m.ReadU32(owner+0xa4));
+        raw[14]=Lane(m.ReadU32(owner+0xa8));
+    }
+    // Wall, ground and target queries have already run with the actual
+    // look direction. Only the simulation component belongs in tick history.
+    if(turning)rotate_view(raw,r,stick.mirror,true);
     if(eye.last+1!=frame||eye.mode!=mode||eye.owner!=owner||cut(eye.poses.latest(),raw))eye.poses.reset();
     const bool reset=!eye.poses.latest();
     // Never interpolate a new shot against the old one. Restart the phase
@@ -234,10 +294,21 @@ void motion_camera(Memory& m,u32 player,u32 view){
     eye.last=frame;eye.mode=mode;eye.owner=owner;
     eye.poses.sample(presentation::clock.last,presentation::clock.lag,raw,shown);
     correct_basis(shown+3,raw+3);
+    if(turning){
+        if(blocked||!presentation::clock.lag){
+            // Respect the current wall limit even if older samples were
+            // unobstructed. Translate the checked arm with the shown pivot.
+            std::memcpy(shown,base,48);
+            for(unsigned i=0;i<3;++i)shown[i]+=shown[i+12]-raw[i+12];
+        }else rotate_view(shown,r,stick.mirror,false);
+        std::memcpy(raw,base,48);
+    }
     if(testing&&!id&&!player)cameraCheck.add(raw,shown,reset);
+    if(testing&&look_test::enabled&&!id&&!player&&driving&&mode>=2)
+        trace={shown[0],shown[2],shown[9],shown[11],true,blocked};
     // CalcView is a render scratch copy. Both transposes, widescreen fit,
     // translation, sky, lights and all subsequent projections use this pose.
-    std::memcpy(base,shown,sizeof(shown));
+    std::memcpy(base,shown,48);
 }
 
 void motion_vehicles(Memory& m){
@@ -246,5 +317,6 @@ void motion_vehicles(Memory& m){
     if(!frame||count>16)return;
     const u32 player=testing?m.ReadU32(0x80110d0c):0;
     for(unsigned i=0;i<count;++i)cars[i].apply(m,m.ReadU32(0x80110ca0+4*i),player);
+    if(testing&&look_test::enabled)trace.record(m,player);
 }
 } // namespace nfs4vita
