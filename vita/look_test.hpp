@@ -1,5 +1,6 @@
 #pragma once
 #include "controls.hpp"
+#include <algorithm>
 #include <cmath>
 
 namespace nfs4vita::look_test {
