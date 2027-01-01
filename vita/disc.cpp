@@ -113,18 +113,12 @@ void Disc::start_streaming(bool race){
     if(race && !Display_RaceActive)warm_shared_bank();
 #endif
     if(ahead)return;
-    ahead=new(std::nothrow) DiscCache<block_sectors,sector_size>;
+    ahead=new(std::nothrow) StreamCache;
     if(ahead&&!ahead->start(source,!base.empty())){delete ahead;ahead=nullptr;}
     log_line("Disc read-ahead worker %u",unsigned(ahead!=nullptr));
 }
 void Disc::hint_stream(u32 lba){
-    if(!ahead||lba>0x7fffffffu/sector_size)return;
-    const auto first=lba&~(block_sectors-1);
-    ahead->request(first);
-    // Keep the next two blocks in flight even on a seek near the end of
-    // a song. Only the I/O thread reads them, the CD clock controls delivery.
-    ahead->request(first+block_sectors);
-    if(lba-first>=block_sectors/2)ahead->request(first+2*block_sectors);
+    if(ahead)ahead->hint_stream(lba);
 }
 #if defined(NFS4_INDEPENDENT_SIM) || defined(__SWITCH__)
 bool Disc::cached_effect(u32 lba)const{

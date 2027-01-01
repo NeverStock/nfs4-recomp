@@ -108,6 +108,7 @@ void KeepMaterialState(Cpu&,Memory&);
 void SubmitGroup(Cpu&,Memory&);
 void AdditiveEffect(Cpu&,Memory&);
 void BuildSpikeBelt(Cpu&,Memory&);
+void ShadowCorner(Cpu&,Memory&);
 void CarShadow(Cpu&,Memory&);
 void DepthOfFieldBlend(Cpu&,Memory&);
 void DividedShadow(Cpu&,Memory&);

@@ -39,14 +39,16 @@ static void observe_strip(Cpu& c,Memory& m,int corner){
 }
 '''
 DRAWS = r'''
+static void trace_geometry(const Vertex* pts,int count,const Style& s,u32 id,bool sprite){
     // Exclude structure padding and addresses from the trace.
     if(Display_RaceActive){
         static FILE* log=std::fopen("geometry.bin","wb");
-        u32 meta[]={graphics_scene_number(),d.count,d.identity,d.sprite,s.page,s.clut,
+        u32 meta[]={graphics_scene_number(),u32(count),id,sprite,s.page,s.clut,
                     s.tex,s.raw,s.semi,s.set,s.check,s.horizon,u32(s.anchor)};
         std::fwrite(meta,sizeof(meta),1,log);
-        for(int i=0;i<d.count;++i)std::fwrite(pts+i,offsetof(Vertex,decal)+1,1,log);
+        for(int i=0;i<count;++i)std::fwrite(pts+i,offsetof(Vertex,decal)+1,1,log);
     }
+}
 '''
 
 
@@ -54,6 +56,23 @@ def replace(text, pattern, replacement):
     if text.count(pattern) != 1:
         raise ValueError('Changed test site: '+pattern)
     return text.replace(pattern, replacement)
+
+
+def instrument_draws(source):
+    # Both producer paths must write to the same stream in actual draw order.
+    code = '#include <cstdio>\n#include <cstddef>\n' + source.read_text()
+    anchor = 'void submit(const Draw& d){'
+    code = replace(code, anchor, DRAWS + anchor)
+    submit = '    if(!graphics_draw(pts,d.count,s,d.identity,d.sprite))'
+    code = replace(code, submit, '    trace_geometry(pts,d.count,s,d.identity,d.sprite);\n' + submit)
+    if 'void submit_tyre(' in code:
+        # Include fully clipped segments in the logical stream when comparing
+        # against an older host. Keep the actual reject active for pixel checks.
+        reject = '    if(!hud_view&&Display_RaceActive&&outside_ground(q.point,s))return;\n'
+        code = replace(code, reject, '')
+        tyre = '    if(!graphics_draw(pts,4,s,0,false))'
+        code = replace(code, tyre, '    trace_geometry(pts,4,s,0,false);\n' + reject + tyre)
+    return code
 
 
 def run(args, build, draw, work):
@@ -65,8 +84,7 @@ def run(args, build, draw, work):
     call = 'int visible=project_skid_quad(c,m,corner,worldScale,skidStart,tyre);'
     code = replace(code,call,'unsigned before=c.T7; '+call+
                    ' batched+=c.T7-before;segments+=1+c.T7-before;')
-    submit = '    if(!graphics_draw(pts,d.count,s,d.identity,d.sprite))'
-    renderer = '#include <cstdio>\n#include <cstddef>\n'+replace(draw.read_text(),submit,DRAWS+submit)
+    renderer = instrument_draws(draw)
     overrides=[('nfs4_039',code),('direct_draw',renderer)]
     if (args.ready or args.no_preview) and build==args.candidate.resolve():
         # Test-only scheduling. Exercise full prepared strips even on a host

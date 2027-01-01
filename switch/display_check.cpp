@@ -178,7 +178,7 @@ int main(){
     assert(display.smooth_ui&&!display.wide_hud);
     assert(!driving.modern&&!driving.chase);
     assert(graphics_options(-1,0,rows,11)==10);
-    assert(!std::strcmp(rows[6],"ANTI-ALIASING|OFF"));
+    assert(!std::strcmp(rows[6],"ANTIALIASING|OFF"));
     assert(!std::strcmp(rows[7],"DRAW DISTANCE|100%"));
     assert(!std::strcmp(rows[8],"FOG DISTANCE|100%"));
     assert(!std::strcmp(rows[9],"RIVAL MODELS|AUTO"));
@@ -189,7 +189,7 @@ int main(){
     assert(graphics_options(-1,0,rows,12)==12);
     assert(!std::strcmp(rows[6],"UPSCALER|OFF"));
     assert(!std::strcmp(rows[7],"SCALE QUALITY|QUALITY"));
-    assert(!std::strcmp(rows[8],"ANTI-ALIASING|OFF"));
+    assert(!std::strcmp(rows[8],"ANTIALIASING|OFF"));
     assert(!std::strcmp(rows[9],"DRAW DISTANCE|100%"));
     assert(!std::strcmp(rows[10],"FOG DISTANCE|100%"));
     assert(!std::strcmp(rows[11],"RIVAL MODELS|AUTO"));
@@ -217,9 +217,9 @@ int main(){
 #endif
     graphics_options(6,-1,rows,11);
 #ifdef __SWITCH__
-    assert(!std::strcmp(rows[6],"ANTI-ALIASING|FXAA"));
+    assert(!std::strcmp(rows[6],"ANTIALIASING|FXAA"));
 #else
-    assert(!std::strcmp(rows[6],"ANTI-ALIASING|SSAA 2X"));
+    assert(!std::strcmp(rows[6],"ANTIALIASING|SSAA 2X"));
 #endif
     graphics_options(7,1,rows,11);
     graphics_options(8,-1,rows,11);

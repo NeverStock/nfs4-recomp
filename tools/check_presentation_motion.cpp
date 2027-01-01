@@ -11,6 +11,8 @@
 namespace {
 using nfs4::graphics::PoseHistory;
 using nfs4::graphics::PresentationClock;
+using nfs4::graphics::FrameSchedule;
+using nfs4::graphics::FrameTiming;
 using Tick=std::uint32_t;
 using Word=std::int32_t;
 constexpr Tick last=std::numeric_limits<Tick>::max();
@@ -20,6 +22,40 @@ void check(bool ok,const char* detail){
         std::fprintf(stderr,"Presentation motion failed: %s\n",detail);
         std::exit(1);
     }
+}
+
+// Reference each published pose to the absolute tick number. In particular
+// 64 -> 60 has a zero-output tick and 64 -> 320 has five poses per tick.
+void queuedCadence(){
+    FrameSchedule clock;
+    float weights[FrameTiming::MaxDisplayFrames]{};
+    for(int source:{24,30,50,60,64})for(int target:{10,30,50,60,64,72,90,120,144,165,240,300,320}){
+        if(target>source*FrameTiming::MaxDisplayFrames)continue;
+        std::int64_t displayed=0;
+        for(int tick=1;tick<=source*65;++tick){
+            const int count=clock.Advance(source,target,weights);
+            check(displayed+count==std::int64_t(tick)*target/source,"wrong queued output count");
+            for(int i=0;i<count;++i){
+                const auto numerator=++displayed*source-std::int64_t(tick-1)*target;
+                check(weights[i]==float(numerator)/target,"queued output time differs from absolute reference");
+            }
+        }
+    }
+    check(clock.Advance(0,60,weights)==1&&weights[0]==1,"invalid source fallback");
+    check(clock.Advance(64,0,weights)==1&&weights[0]==1,"invalid display fallback");
+    check(clock.Advance(24,320,weights)==FrameTiming::MaxDisplayFrames,"pose buffer bound");
+    constexpr double slot=1000.0/320;
+    for(int i=0;i<5;i++){
+        check(FrameTiming::DuePose(i,5,i*slot,slot)==i,"on-time pose");
+        check(FrameTiming::DuePose(i,5,(i+1)*slot,slot)==i,"boundary pose");
+        check(FrameTiming::DuePose(i,5,(i+1)*slot+.001,slot)==std::min(i+1,4),"expired pose");
+        check(FrameTiming::DuePose(i,5,70,slot)==4,"retain endpoint on stall");
+    }
+    check(FrameTiming::DuePose(0,5,13.5,slot)==4,"late acquisition");
+    check(FrameTiming::DuePose(0,2,13.5,1000.0/120)==0,"keep fractional cadence");
+    clock.Reset();
+    check(clock.Advance(64,60,weights)==0&&!clock.RecoverLateSkip(22,weights)
+          &&clock.RecoverLateSkip(14,weights)&&weights[0]==1,"deferred output recovery");
 }
 
 void discontinuities(){
@@ -121,8 +157,8 @@ void cadence(unsigned ticks,unsigned refresh){
         check(clock.advance(id,float(step))==(i!=0),"cut during steady driving");
         const Word raw[]={x,-x,123456789},body=x+offset;
         Word view[3],vehicle;
-        camera.sample(id,clock.lag,raw,view);
-        car.sample(id,clock.lag,&body,&vehicle);
+        camera.sample(clock,raw,view);
+        car.sample(clock,&body,&vehicle);
         check(view[0]==-view[1]&&view[2]==raw[2],"asymmetric motion or static axis drift");
         check(std::abs(vehicle-view[0]-offset)<=1,"camera and car out of phase");
         if(i>warmup){
@@ -137,13 +173,71 @@ void cadence(unsigned ticks,unsigned refresh){
                 64/step,doubles,peak,rms);
     check(doubles>250&&peak<.012&&rms<.007,"uneven displacement at fixed speed");
 }
+void pressure(unsigned fps){
+    constexpr int stride=65536;
+    constexpr float normal=64.f*1.001f/60.f;
+    PresentationClock clock;
+    PoseHistory<1> poses;
+    Word prev=0;
+    float peak=0,normalPeak=0;
+    unsigned large=0;
+    double t=0;
+    for(unsigned i=0;i<2000;++i){
+        const bool heavy=i>=300&&i<1300;
+        t+=heavy?64./fps:normal;
+        const Tick tick=Tick(t);
+        const Word raw=Word(tick)*stride;
+        Word shown=0;
+        clock.advance(tick,normal);
+        poses.sample(clock,&raw,&shown);
+        const float speed=float(shown-prev)/stride;
+        check(shown<=raw&&shown>=prev,"overshoot or backward movement");
+        if(i>400&&heavy){
+            peak=std::max(peak,std::abs(speed-64.f/fps));
+            if(std::abs(speed-64.f/fps)>.30f)++large;
+        }
+        if(i>1700)normalPeak=std::max(normalPeak,std::abs(speed-normal));
+        prev=shown;
+    }
+    std::printf("60 -> %u -> 60, peak deviation %.4f ticks, large deviations %u, recovered %.4f\n",fps,peak,large,normalPeak);
+    check(!large&&normalPeak<.012f,"history saturation or drift after sustained overload");
+}
+void compareIntervals(){
+    PresentationClock clock;
+    PoseHistory<4> cached[3],searched[3];
+    Tick t=last-90,seed=37;
+    for(unsigned i=0;i<50000;i++){
+        seed=seed*1664525u+1013904223u;
+        const Tick dt=i%473==0?5:i%251==0?0:1+(seed>>30)%3;
+        t+=dt;
+        clock.advance(t,64.f*1.001f/60.f);
+        if(i%373==0)clock.Cut();
+        for(unsigned id=0;id<3;id++){
+            // A full history, a sporadically visible car and an extra
+            // simulation sample between two visible frames.
+            if(id==1&&i%11==0)continue;
+            Word raw[]={Word(i*413u),Word(seed),Word(seed>>17),-81};
+            Word a[4],b[4];
+            if(id==2&&dt==2){
+                cached[id].sample(t-1,0,raw,a);
+                searched[id].sample(t-1,0,raw,b);
+            }
+            cached[id].sample(clock,raw,a);
+            searched[id].sample(t,clock.lag,raw,b);
+            check(std::memcmp(a,b,sizeof(a))==0,"cached interval differs from tick search");
+        }
+    }
+}
 } // namespace
 
 int main(){
+    queuedCadence();
     discontinuities();
+    compareIntervals();
     cadence(64,60);
     cadence(6400,5994);
     cadence(64*1001,60000);
     precision();
+    for(unsigned fps:{56u,50u,47u,40u,38u,33u})pressure(fps);
     std::puts("Presentation motion checks passed.");
 }

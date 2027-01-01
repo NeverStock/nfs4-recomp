@@ -1,4 +1,4 @@
-"""Compare deferred GXM lights with the ordinary producer and mesh path on a host."""
+"""Compare deferred GXM lights and tyre strips with the ordinary producer and mesh path on a host."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -15,6 +15,7 @@ HEAD = r'''
 #include <cstdio>
 #include <random>
 #include "renderer.hpp"
+#include "ground_effects.hpp"
 #include "../shared/graphics/command_rules.hpp"
 using nfs4::graphics::CommandRules;
 #include "gxm/mesh.hpp"
@@ -26,6 +27,7 @@ struct SDL_Texture {};
 using SDL_BlendMode=int;
 constexpr int SDL_BLENDMODE_ADD=2,SDL_BLENDMODE_BLEND=1;
 namespace nfs4vita {
+using mesh::Sampling;
 struct RoadBasis {struct Point {float x,y,z;};};
 constexpr int W=960,H=544;
 SDL_Texture white,*solid_white=&white,*bound=&white;
@@ -47,6 +49,17 @@ struct {
 } preparation;
 '''
 
+TYRES = r'''
+constexpr float atlas_uv=1.f/2048;
+Sampling scene_filter(bool){return Sampling::Default;}
+unsigned calls=0,selected=0;
+Key keys[2];
+Material page_image(Key k,const TileFade*,float,Cutout,bool share,bool reflection){
+    assert(calls<2&&share&&!reflection);
+    keys[calls++]=k;
+    return {solid_white,{16,32,256,256},false,9,k.pass==int(selected)};
+}
+'''
 TEST = r'''
 // Integrate the real atlas mask at fractional positions. Four taps give the
 // linear sample at each GXM pixel centre, with the normalised UV converted
@@ -84,6 +97,57 @@ void stars(){
         assert(std::abs(cx/sum-(x+.5f)*p.xscale)<.001f&&std::abs(cy/sum-(y+.5f)*p.yscale)<.001f);
     }
     std::puts("256 star phases passed with <0.001 px centroid error");
+}
+void tyres(){
+    Target t{};
+    t.valid=t.wide=t.dirty=true;t.image=bound;t.scene=scene;t.layout=2;
+    t.rect={0,256,512,240};t.xscale=W/512.f;t.yscale=H/240.f;
+    t.guest_clip=t.rect;t.native_clip={0,0,W,H};
+    recent_target={&t,stamp,t.guest_clip};
+    Style s{};
+    s.l=0;s.t=256;s.r=511;s.b=495;s.semi=s.tex=true;
+    Vertex v[4]{};
+    std::mt19937 rng(143);
+    direct_preparation=false;
+    for(int i=0;i<20000;++i){
+        s.page=rng()&511;s.clut=rng()&65535;
+        int op=(s.page>>5)&3;
+        selected=op?1+i%2:0;
+        calls=0;preparation.seen=false;
+        unsigned l=255,r=0,top=255,bottom=0;
+        for(auto& a:v){
+            a.x=float(rng()%512);a.y=float(256+rng()%240);
+            a.q=1.f/(2+rng()%8192);a.inv_depth=a.q;a.decal=true;
+            a.u=rng()%256;a.v=rng()%256;a.r=a.g=a.b=rng()%256;
+            l=std::min(l,unsigned(a.u));r=std::max(r,unsigned(a.u));
+            top=std::min(top,unsigned(a.v));bottom=std::max(bottom,unsigned(a.v));
+        }
+        if(!i){
+            ++stamp;assert(!graphics_tyre(v,s));--stamp;
+            hud=true;assert(!graphics_tyre(v,s));hud=false;
+            s.vm=8;assert(!graphics_tyre(v,s));s.vm=0;
+            v[2].decal=false;assert(!graphics_tyre(v,s));v[2].decal=true;
+        }
+        assert(graphics_tyre(v,s)&&preparation.seen&&calls==(op?2u:1u));
+        for(unsigned j=0;j<calls;++j){
+            auto k=keys[j];
+            assert(k.pass==int(j+bool(op))&&k.blend==op&&k.page==(s.page&0x19f));
+            assert(k.clut==(s.page>=256?0u:s.clut&0x7fff));
+            assert(k.l==int(l/16)*16&&k.r==int(r/16)*16+15);
+            assert(k.t==int(top/16)*16&&k.b==int(bottom/16)*16+15);
+        }
+        auto ref=preparation.packet;
+        assert(ref.local&&ref.textured&&ref.state.decal&&ref.state.depth&&!ref.state.write_depth);
+        assert(ref.state.mode==(selected==2?(op==2?mesh::subtract_blend:SDL_BLENDMODE_ADD):SDL_BLENDMODE_BLEND));
+        ref.local=false;
+        adjust_ground_depth(ref.points,4);
+        PreparedBlock fast,base;
+        prepare_mesh(preparation.packet,fast);prepare_mesh(ref,base);
+        assert(fast.vertices.size()==4&&base.vertices.size()==4);
+        assert(!std::memcmp(fast.vertices.data(),base.vertices.data(),4*sizeof(mesh::Vertex)));
+    }
+    preparation.seen=false;
+    std::puts("20000 tyre packets matched producer depth adjustment across all four blend modes");
 }
 void test(){
     std::mt19937 rng(0x800c99b8);
@@ -172,7 +236,7 @@ void test(){
     std::printf("150000 draws, %u emitted, %u depth, %u line resets\n",emitted,depth,resets);
 }
 }
-int main(){nfs4vita::stars();nfs4vita::test();}
+int main(){nfs4vita::stars();nfs4vita::tyres();nfs4vita::test();}
 '''
 
 
@@ -193,7 +257,8 @@ def main():
               'std::vector<Batch> batches;\n' +
               region('bool compatible(', '#ifdef NFS4_DIRECT_GXM') +
               region('struct MeshPacket {', 'void commit_mesh(') +
-              QUEUE + region('bool graphics_light(', '#endif') + TEST)
+              QUEUE + region('struct Key{','struct Image {') +
+              'struct Cutout{};\n' + TYRES + region('bool graphics_tyre(', '#endif') + TEST)
     with tempfile.TemporaryDirectory() as folder:
         cpp = Path(folder)/'test.cpp'
         exe = cpp.with_suffix('.exe')

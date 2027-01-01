@@ -94,9 +94,10 @@ index e473a42..6cd32aa 100644
          var s = GlVram.Scale;
          var left = rt.Margin * s;
          var right = (rt.Margin + rt.W) * s;
-@@ -941,6 +967,11 @@ public sealed partial class GlCore : IGpuBackend
+@@ -941,7 +967,12 @@ public sealed partial class GlCore : IGpuBackend
      private void FillRtFull(GlDisplayRt rt, ushort color15)
      {
+         rt.SceneAaPending = false;
          rt.InvalidateDepth();
 +        if (IsMetal)
 +        {
@@ -308,7 +309,7 @@ index e473a42..6cd32aa 100644
 +            }
 +            Metal.RaceTexture = race ? _presentTex : 0;
 +            Metal.metal_display(src?.Tex ?? _vram.Texture, _presentTex, dispX - (src?.X ?? 0),
-+                dispY - (src?.Y ?? 0), w1x, h1x, rgb24 ? 1 : race ? Host.HostWindow.GraphicsOptions.RaceAA : 0);
++                dispY - (src?.Y ?? 0), w1x, h1x, rgb24 ? 1 : race ? DisplayAA(src) : 0);
 +            return (_presentTex, fbW, fbH, aspect);
 +        }
          EnsurePresentSize(fbW, fbH);
@@ -644,7 +645,7 @@ diff --git a/Host/Window/HostWindow.cs b/Host/Window/HostWindow.cs
 +        _imgui!.Render();
          // DoRender swaps after this callback. Resolve the game image and HUD
          // before waiting, to keep their variable cost out of the swap interval.
-         if (_scheduled is { } scheduled) Runtime.BeforeSwap(scheduled);
+         if (_scheduled is { } scheduled)
 @@ -646,6 +660,7 @@
          PopupManager.Shutdown();
          _glBackend?.Dispose();

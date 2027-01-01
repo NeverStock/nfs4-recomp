@@ -24,6 +24,7 @@ void switch_record_effects(double ms);
 #endif
 #ifdef __vita__
 bool graphics_light(const Vertex*,unsigned,const Style&);
+bool graphics_tyre(const Vertex (&)[4],const Style&);
 bool graphics_preview(const Vertex*,const Style&,const direct::PreviewFace::Layer&);
 #endif
 namespace direct {
@@ -33,6 +34,7 @@ u32 watch_first=~0u,watch_limit=0;
 namespace {
 constexpr u32 mask=0x1ffffc;
 constexpr u32 face_key=1u<<31;
+constexpr u32 tyre_key=1u<<30;
 struct Pass {
     u32 base=0,count=0;
     unsigned effects_in_view=0,triangles=0;
@@ -40,10 +42,11 @@ struct Pass {
     Style env{};
     std::vector<Draw> draws;
     std::vector<PreviewFace> faces;
+    std::vector<TyreQuad> tyres;
     std::vector<Key> keys;
     void reset(u32 start=0,u32 length=0){
         base=start&mask;count=length;owned=ready=false;
-        draws.clear();faces.clear();keys.clear();effects_in_view=triangles=0;
+        draws.clear();faces.clear();tyres.clear();keys.clear();effects_in_view=triangles=0;
     }
     void add(u32 z,const Draw& d,bool after,bool sky){
         keys.push_back({z,(u32(draws.size())<<1)|u32(after)});
@@ -60,10 +63,15 @@ struct Pass {
         keys.push_back({z,face_key|(u32(faces.size())<<1)});
         return faces.emplace_back();
     }
+    void add_tyre(u32 z,const TyreQuad& q){
+        keys.push_back({z,tyre_key|(u32(tyres.size())<<1)|1});
+        tyres.push_back(q);
+        ++effects_in_view;
+    }
     void sort(bool group=false){
         // In a mixed pass the storage indices no longer encode tie order.
         // The large-pass radix sort is already stable.
-        if(!faces.empty()&&keys.size()<96){
+        if((!faces.empty()||!tyres.empty())&&keys.size()<96){
             for(size_t i=1;i<keys.size();++i){
                 const auto k=keys[i];
                 size_t j=i;
@@ -180,9 +188,37 @@ void submit(const Draw& d){
     if(!Display_RaceActive)++menu;
     if(d.after)++effects;
 }
+void submit_tyre(const TyreQuad& q,bool hud_view){
+    // The page change is observable by subsequent sprites even when the
+    // segment is clipped. Keep the exact order of the original state change.
+    current.page=(current.page&~511u)|(q.page&511);
+    if(current.l>current.r||current.t>current.b)return;
+    auto s=current;
+    s.tex=s.semi=true;s.raw=false;s.clut=q.clut;s.anchor=2;
+    ++submitted;++effects;
+    if(!Display_RaceActive)++menu;
+    if(!hud_view&&Display_RaceActive&&outside_ground(q.point,s))return;
+    Vertex pts[4];
+    bool affine=false;
+    for(unsigned i=0;i<4;++i){
+        auto& v=pts[i];
+        v=q.point[i].make();v.x+=s.ox;v.y+=s.oy;
+        SetColor(v,q.color[i/2]);
+        v.u=u8(q.uv[i]);v.v=u8(q.uv[i]>>8);
+        affine|=v.q==1;
+    }
+#ifdef __vita__
+    if(!hud_view&&Display_RaceActive&&!affine&&graphics_tyre(pts,s))return;
+#endif
+    adjust_ground_depth(pts,4);
+    if(affine)for(auto& v:pts)v.q=1;
+    if(!graphics_draw(pts,4,s,0,false)){
+        ++offscreen;report();unavailable("native tyre target");
+    }
+}
 void start(Cpu& c,Memory& m,u32 id){
     auto& p=view(id);
-    p.draws.clear();p.faces.clear();p.keys.clear();
+    p.draws.clear();p.faces.clear();p.tyres.clear();p.keys.clear();
     p.env=read_view(c,m,id);
     capture=&p;Capturing=true;
 }
@@ -212,9 +248,10 @@ void watch_order(u32 base,u32 count){watch_pass(base,count);}
 void end_frame(){
     const bool sample=frames==1||frames%120==0;
 #ifdef NFS4_INDEPENDENT_SIM
-    // A preview report can read completed counters before publication.
-    // Do not serialize a whole render every two seconds for telemetry.
-    if(sample&&Display_MenuModelFrame){pipeline::acquire();report();}
+    // Read completed counters at the same retirement boundary as finish_views.
+    // Waiting after publication would serialize the new render every 120 frames.
+    const bool reported=sample&&(Display_MenuModelFrame||Display_RaceActive);
+    if(reported){pipeline::acquire();report();}
     pipeline::finish_views();
 #elif defined(__vita__) || defined(__SWITCH__)
     if(Display_RaceActive)graphics_finish_camera_draws();
@@ -222,7 +259,7 @@ void end_frame(){
     watch_first=~0u;watch_limit=0;arena=limit=0;ranges.clear();
     if(sample){
 #ifdef NFS4_INDEPENDENT_SIM
-        if(Display_MenuModelFrame)return;
+        if(reported)return;
         pipeline::acquire();
 #endif
         report();
@@ -275,6 +312,12 @@ Draw& effect_command(Memory& m,u32 z,bool after){
     if(after)++p.effects_in_view;
     return d;
 }
+void queue_tyre(Memory& m,u32 depth,const TyreQuad& q){
+    if(capture){capture->add_tyre(0,q);++hud;return;}
+    const u32 address=(m.ReadU32(0x1f800000)+4*depth)&mask;
+    auto& p=destination(address);
+    p.add_tyre((address-p.base)/4,q);
+}
 void enqueue(u32 address,const Draw& d){insert(address,d,d.after,d.state.horizon);}
 void queue(Memory& m,const Draw& d,u32 depth,bool after){
     if(capture){capture->add(0,d,after,horizon);++hud;}
@@ -289,6 +332,7 @@ void merge_group(u32 base,u32 target){
             const u32 z=(target-dst.base)/4;
             for(auto k:p.keys){
                 if(k.order&face_key)dst.add_face(z)=p.faces[(k.order^face_key)>>1];
+                else if(k.order&tyre_key)dst.add_tyre(z,p.tyres[(k.order^tyre_key)>>1]);
                 else dst.add(z,p.draws[k.index()]);
             }
         }
@@ -400,6 +444,7 @@ void submit_view(u32 id,Memory& m,bool is_hud){
         for(auto it=p.keys.rbegin();it!=p.keys.rend();++it){
             if(!is_hud&&it->after()!=after)continue;
             if(it->order&face_key)submit_face(p.faces[(it->order^face_key)>>1]);
+            else if(it->order&tyre_key)submit_tyre(p.tyres[(it->order^tyre_key)>>1],is_hud);
             else submit(p.draws[it->index()]);
         }
     };

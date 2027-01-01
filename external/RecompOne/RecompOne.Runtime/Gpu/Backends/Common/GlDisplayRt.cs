@@ -7,6 +7,8 @@ public sealed class GlDisplayRt
     public int X, Y, W, H;
     public int Margin;
     public uint Tex, Fbo;
+    // Each camera can be filtered once. Restored pages may already include UI.
+    internal bool SceneAaPending;
     private uint _depth;
     private long _depthScene = -1;
     public bool Dirty;
@@ -71,6 +73,7 @@ public sealed class GlDisplayRt
         // used by cars and decals that follow it. Replaying another view in
         // the same graph must not inherit the previous camera's occluders.
         if (_depthScene == scene && !beginView) return;
+        SceneAaPending = true;
         if (!beginView) gl.Disable(EnableCap.ScissorTest);
         gl.DepthMask(true);
         gl.ClearDepth(1.0);

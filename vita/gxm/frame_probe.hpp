@@ -190,14 +190,53 @@ extern "C" int __wrap_sceGxmInitialize(const SceGxmInitializeParams* params){
     return __real_sceGxmInitialize(&copy);
 }
 
+#ifdef NFS4_INDEPENDENT_SIM
+namespace nfs4vita::frame_probe {
+// Keep SDL's normal queue through loads, camera cuts and the starting grid.
+// Once the producer has stayed inside its budget for five seconds, retire
+// the previous flip before enqueuing another. No sleep or extra submission.
+// Fall back immediately on a long frame or sustained pressure.
+struct DisplayPacing {
+    u32 returned=0;
+    unsigned steady=0;
+    bool tight=false;
+    bool retire(u32 time){
+        constexpr u32 budget=1000000/60;
+        constexpr unsigned settle=5*60;
+        const auto cost=time-returned;
+        if(!returned||cost>budget+budget/3||(tight&&cost>budget)){
+            steady=0;
+        }else if(steady<settle){
+            steady=cost<=budget?steady+1:0;
+        }
+        tight=cost>budget;
+        return steady==settle;
+    }
+};
+static DisplayPacing pacing;
+}
+#endif
+
 extern "C" int __wrap_sceGxmDisplayQueueAddEntry(SceGxmSyncObject* old,SceGxmSyncObject* image,const void* data){
     using namespace nfs4vita::frame_probe;
-    if(!original)return __real_sceGxmDisplayQueueAddEntry(old,image,data);
     Flip entry{};
-    std::memcpy(entry.bytes,data,sizeof(entry.bytes));
-    entry.row=sending;entry.front=current_front;
-    if(sending)sending->enqueue=now();
-    int rc=__real_sceGxmDisplayQueueAddEntry(old,image,&entry);
+    if(original){
+        std::memcpy(entry.bytes,data,sizeof(entry.bytes));
+        entry.row=sending;entry.front=current_front;
+        data=&entry;
+        if(sending)sending->enqueue=now();
+    }
+#ifdef NFS4_INDEPENDENT_SIM
+    // Count retirement in queue time for both normal play and hardware tests.
+    const bool race=nfs4vita::Display_RaceActive;
+    if(!race)pacing={};
+    else if(pacing.retire(now())&&sceGxmDisplayQueueFinish()<0)pacing={};
+#endif
+    const int rc=__real_sceGxmDisplayQueueAddEntry(old,image,data);
+#ifdef NFS4_INDEPENDENT_SIM
+    if(race&&rc>=0)pacing.returned=now();
+    else pacing={};
+#endif
     if(rc<0&&sending)++faults;
     return rc;
 }

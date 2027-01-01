@@ -49,14 +49,16 @@ float3 resolveColor(texture2d<float> tex, float2 uv, float2 d, int quality) {
     return y < lowY || y > highY ? a : b;
 }
 // Display modes are 0 for a direct copy, 1 for a packed movie, 2/3 for FXAA.
-struct Region { int2 origin, size; int scale, mode; };
+struct Region { int2 origin, size; int scale, mode, keepMask, pad; };
 fragment float4 displayFS(Screen in [[stage_in]], texture2d<float> tex [[texture(0)]],
                           constant Region &r [[buffer(0)]]) {
     float2 p = in.uv * float2(r.size);
     if (!r.mode) return float4(tex.read(uint2((p + float2(r.origin)) * r.scale)).rgb, 1);
     if (r.mode >= 2) {
         float2 d = 1.f / float2(tex.get_width(), tex.get_height());
-        return float4(resolveColor(tex, (p + float2(r.origin)) * r.scale * d, d, r.mode), 1);
+        float2 pixel = (p + float2(r.origin)) * r.scale;
+        float mask = r.keepMask ? tex.read(uint2(pixel)).a : 1.f;
+        return float4(resolveColor(tex, pixel * d, d, r.mode), mask);
     }
     int b = ((int(p.y) + r.origin.y) * 1024 + r.origin.x) * 2 + int(p.x) * 3;
     return float4(float3(byteAt(tex,b,r.scale),byteAt(tex,b+1,r.scale),byteAt(tex,b+2,r.scale))/255.f,1);

@@ -149,7 +149,7 @@ u64 filter_exit(u64 buttons,u32 now){
 }
 bool switch_exit_requested(){return exit_requested;}
 
-void poll_switch_pad(bool menu){
+static PadState& switch_pad(){
     static PadState pad=[](){
         PadState state{};
         // The bridge's virtual pad can be assigned to a second player.
@@ -172,6 +172,10 @@ void poll_switch_pad(bool menu){
         }else padInitializeDefault(&state);
         return state;
     }();
+    return pad;
+}
+void poll_switch_pad(bool menu){
+    auto& pad=switch_pad();
     padUpdate(&pad);
     select_rumble_device(pad);
     const bool connected=padIsConnected(&pad);
@@ -215,6 +219,25 @@ u32 Driving_Steering(u32 original,u32 player) {
     return static_cast<u8>(static_cast<int>(std::nearbyint(axis*127)));
 }
 
+// Input_Update can run several times between renders or skip a field.
+// Read just the physical right stick at the camera boundary. Never feed
+// this late sample back to the button, steering, replay or rumble paths.
+static void sample_look(float& x,float& y){
+#ifdef __SWITCH__
+    auto current=switch_pad();
+    padUpdate(&current);
+    if(!padIsConnected(&current))return;
+    const auto axis=padGetStickPos(&current,1);
+    x=float(axis.x)/256.f;
+    y=float(axis.y)/256.f;
+#elif defined(__vita__)
+    SceCtrlData current{};
+    if(sceCtrlPeekBufferPositive(0,&current,1)<=0)return;
+    x=float(current.rx)-128.f;
+    y=128.f-float(current.ry);
+#endif
+}
+
 static float yaw(Memory& m,u32 player,u32 owner,u16 mode,u32 view,float offset=0) {
     if(player>=2)return 0;
     auto& stick=look::input[player];
@@ -224,16 +247,22 @@ static float yaw(Memory& m,u32 player,u32 owner,u16 mode,u32 view,float offset=0
         stick={};
         return 0;
     }
-    auto pad=pad_sample(player);
-    if(!player&&look_test::enabled&&race_test_enabled())look_test::sample(look::frameNumber,pad);
-    stick.update(look::frameNumber,owner,mode,m.ReadU32(0x801144d0)!=0,
-                 int(pad.rx)-128,128-int(pad.ry),offset);
+    const bool mirror=m.ReadU32(0x801144d0)!=0;
+    if(!look::frameNumber||stick.last!=look::frameNumber||stick.owner!=owner||
+       stick.mode!=mode||stick.mirror!=mirror){
+        auto pad=pad_sample(player);
+        const bool scripted=race_test_enabled();
+        if(!player&&scripted&&look_test::enabled)look_test::sample(look::frameNumber,pad);
+        float x=int(pad.rx)-128,y=128-int(pad.ry);
+        if(!player&&(!scripted||look_test::physical(look::frameNumber)))sample_look(x,y);
+        stick.update(look::frameNumber,owner,mode,mirror,x,y,offset);
+    }
     rotation.view=view;rotation.mode=mode;rotation.owner=owner;
     if(stick.angle!=0){
         rotation.s=std::sin(stick.angle);
         rotation.c=std::cos(stick.angle);
     }
-    return stick.angle+stick.correction;
+    return std::remainder(stick.angle+stick.correction,look::turn);
 }
 static float coord(Memory& m,u32 address){return float(static_cast<int32_t>(m.ReadU32(address)));}
 static void coord(Memory& m,u32 address,float value){m.WriteU32(address,static_cast<int32_t>(std::nearbyint(value)));}

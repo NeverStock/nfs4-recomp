@@ -32,9 +32,11 @@ def generate_ui(output):
     raw = zlib.decompress(Path(__file__).with_name('portable.rgba.z').read_bytes())
     if len(raw) != 1024 * 1024 * 4:
         raise ValueError('Invalid handheld texture size')
-    data = packetize(memoryview(raw).cast('I'))
+    embed(output / 'portable_pixels.hpp', packetize(memoryview(raw).cast('I')))
+
+
+def embed(dest, data):
     text = ''.join('"' + ''.join(f'\\x{x:02x}' for x in data[i:i+64]) + '"\n'
                    for i in range(0, len(data), 64))
-    dest = output / 'portable_pixels.hpp'
     if not dest.exists() or dest.read_bytes() != text.encode('ascii'):
         dest.write_bytes(text.encode('ascii'))

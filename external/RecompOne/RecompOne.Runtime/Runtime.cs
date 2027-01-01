@@ -351,7 +351,7 @@ public static class Runtime
         backend.Composed();
         // At an exact tick endpoint the window and visibility buffer are
         // complete. Reading after SwapBuffers can stall for another refresh.
-        if (backend.EndpointReady && backend.PaceMs > 0 && backend.PaceMs < 1000.0 / 64 &&
+        if (backend.EndpointReady && backend.PaceMs > 0 && backend.PaceMs < 1000.0 / Hle.FrameTiming.RaceHz &&
             SceneProbe.PendingFor(backend))
             SceneProbe.Drain();
         Pace(backend.PaceMs, backend.FirstDelayMs, backend);
@@ -380,7 +380,8 @@ public static class Runtime
 
     private static void Pace(double intervalMs, double firstDelayMs, Interp.InterpBackend backend)
     {
-        bool fastRace = backend is { SourceRate: 64 } && intervalMs > 0 && intervalMs < 1000.0 / 64;
+        bool fastRace = backend is { SourceRate: Hle.FrameTiming.RaceHz } &&
+                        intervalMs > 0 && intervalMs < 1000.0 / Hle.FrameTiming.RaceHz;
         if (!fastRace || intervalMs != _racePeriodMs || Interrupts.Turbo)
         {
             _raceDelayMs = 0;
@@ -410,7 +411,7 @@ public static class Runtime
         // The game can request flare visibility during this sleep. Never
         // shorten the normal swap deadline or wait for a request to arrive.
         const double reserve = Interp.InterpClock.ComposeReserveMs;
-        if (backend is { FinalRacePose: true } && intervalMs < 1000.0 / 64 && wait > 3.75 &&
+        if (backend is { FinalRacePose: true } && intervalMs < 1000.0 / Hle.FrameTiming.RaceHz && wait > 3.75 &&
             SceneProbe.PendingFor(backend))
         {
             SceneProbe.Drain();

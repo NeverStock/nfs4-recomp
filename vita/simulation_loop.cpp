@@ -66,6 +66,11 @@ bool ensure_worker(){
 #endif
 }
 #ifdef __vita__
+// Producer only. The previous consumer never reads the capture scratch.
+// Do not extend ownership for menu, material or already completed work.
+bool can_stage_camera(){
+    return next_scene&&task&&Display_RaceActive&&!complete.load(std::memory_order_acquire);
+}
 void prepare(){
     // Start the consumer during track loading. Publication still retries
     // lazily if setup fails or a different entry path skips this preload.
@@ -74,8 +79,8 @@ void prepare(){
 #endif
 bool pending(){return task!=nullptr;}
 void begin_scene(){
-    // HUD capture writes into the other pass bank. Only the next 3D camera
-    // (or a VRAM change) needs the previous camera's resources to be free.
+    // HUD capture writes into the other pass bank. The next camera can use
+    // private scratch until it needs the shared renderer or camera bank.
     if(next_scene)acquire();
 #ifdef __vita__
     start_probe();

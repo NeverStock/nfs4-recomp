@@ -148,7 +148,13 @@ public static partial class HostWindow
         var data = ImGui.GetDrawData();
         int w = (int)data.DisplaySize.X, h = (int)data.DisplaySize.Y;
         var bg = Window.Theme.Background;
-        if (Metal.metal_begin_ui(w, h, bg.X, bg.Y, bg.Z) != 0)
+        // Keep direct presentation for synced output, normal refresh rates,
+        // menus, MetalFX and displays that can show every requested frame.
+        int refresh = Interp.Interp.RefreshRate;
+        bool unlocked = _scheduled is { SourceRate: FrameTiming.RaceHz, PaceMs: > 0 and <= 5 } &&
+                        !Interp.Interp.VSync && refresh > 0 && Interp.Interp.EffectiveTarget > refresh &&
+                        DisplayModes.MetalFX == 0;
+        if (Metal.metal_begin_ui(w, h, bg.X, bg.Y, bg.Z, unlocked ? 1 : 0) != 0)
         {
             uint vividTexture = DisplayModes.Vivid ? Window.OutputPanel.TextureId : 0;
             for (int i = 0; i < data.CmdListsCount; ++i)

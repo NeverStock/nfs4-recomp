@@ -59,6 +59,14 @@ inline Draw textured(Memory& m,u32 shape,int x,int y,int r,int b,u32 tint,bool s
 }
 Vertex projected(int reg,u32 color,u16 uv=0);
 Vertex projected(Memory&,u32 address,u32 color,u16 uv=0);
+// Capture the live projection and texture data before the strip worker
+// reuses its slot. The active draw environment belongs to the sorted pass.
+struct TyreQuad {
+    TyreVertex point[4];
+    u32 color[2];
+    u16 uv[4],page,clut;
+};
+void queue_tyre(Memory&,u32 depth,const TyreQuad&);
 // Vertices must have owner zero. Complete the draw before adding another.
 Draw& effect_command(Memory&,u32 depth,bool after=true);
 void queue(Memory&,const Draw&,u32 depth=0,bool after=false);

@@ -157,7 +157,7 @@ def check(library):
         put(items[4] + 0x20, 0xFF000014)
         page(0, row=0)
         rows.append(scaler + b"|" + spatial)
-        rows.extend([b"ANTI-ALIASING|OFF", b"DRAW DISTANCE|100%", b"FOG DISTANCE|75%", b"RIVAL MODELS|MAX"])
+        rows.extend([b"ANTIALIASING|OFF", b"DRAW DISTANCE|100%", b"FOG DISTANCE|75%", b"RIVAL MODELS|MAX"])
         page(8)
         press(UP, 3)
         draw(7, b"RACE GRAPHICS", b"OPTIONS", True)
@@ -171,7 +171,7 @@ def check(library):
         press(LEFT, 5)
         draw(0, scaler, spatial, True)
         press(DOWN, 4)
-        draw(1, b"ANTI-ALIASING", b"OFF", True)
+        draw(1, b"ANTIALIASING", b"OFF", True)
         press(LEFT, 5)
         assert calls[-1] == (capacity - 4, -1, capacity)
         press(UP, 3)
@@ -195,7 +195,7 @@ def check(library):
         draw(6, b"123456789ABCDEF", b"ABCDEFGHIJKLMNO")
         press(OK, 4)
         page(5)
-        draw(0, b"ANTI-ALIASING", b"OFF", True)
+        draw(0, b"ANTIALIASING", b"OFF", True)
         draw(4, b"RACE HUD", b"OPTIONS")
         # A change to windowed mode can shrink the first page on the fly.
         del rows[:2]

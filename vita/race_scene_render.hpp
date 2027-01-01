@@ -167,7 +167,7 @@ class RaceSceneRenderer {
         using CarKey=std::tuple<u32,u32,std::array<u8,4>,bool,u32,Skin>;
         using Models=std::map<CarKey,SceneModel>;
         Models cars;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(NFS4_DIRECT_GXM)
         bool grid_prepared=false;
 #endif
         CarKey car_lookup; // Reuse overlay storage between part lookups. Only cache misses copy it.
@@ -209,6 +209,7 @@ class RaceSceneRenderer {
     template<class Bind>
     static void publish_scene_mesh(const scene_geometry::IndexedMesh& source,Bind bind,
                             scene_geometry::ResidentMeshData& data,std::vector<SceneBatch>& batches_out){
+        const auto previous=batches_out.size();
         nfs4::graphics::publish_mesh<atlas_size>(source,bind,data,batches_out,
 #ifdef NFS4_DESKTOP_MESH
             [](mesh::Vertex& vertex,const SceneTile& tile,u16 scroll){
@@ -223,6 +224,10 @@ class RaceSceneRenderer {
             [](mesh::Vertex&,const SceneTile&,u16){}
 #endif
         );
+        for(auto i=previous;i<batches_out.size();++i){
+            auto& batch=batches_out[i];
+            batch.bounds.build(data.vertices,batch.first_vertex,batch.vertex_count);
+        }
     }
 
     static const SceneModel* prepare_scene_car(RaceSceneStorage& storage,SceneMemory& m,const RaceSceneCar& part,
@@ -364,6 +369,10 @@ class RaceSceneRenderer {
                 storage.cars.erase(entry);
                 return nullptr;
             }
+#if defined(NFS4_DIRECT_GXM) && defined(NFS4_DIRECT_DRAWS)
+            if(nfs4::graphics::wheel_depth::is_wheel(part.part.slot))
+                car.buffers.retain_wheel(resident);
+#endif
             found=entry;
         }
 #ifdef NFS4_DIRECT_DRAWS
@@ -446,7 +455,7 @@ public:
 
     const std::vector<SceneScroll>& scrolls()const{return scene_storage->scrolls;}
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || (defined(NFS4_DIRECT_GXM) && defined(NFS4_DIRECT_DRAWS))
     void prepare_grid(SceneMemory& m,u32 gp){
         // Sim_StartUp has populated the grid before the first frame. The
         // title camera often shows no cars yet. Prepare only unmodified
@@ -455,14 +464,14 @@ public:
         const auto count=m.ReadU32(0x8013dae8);
         const auto materials=m.ReadU32(0x8013ea04);
         if(!count||count>16||!materials)return;
-        // The first new page may be allocated halfway through a car.
-        // Fill it before falling back to lazy uploads. Stop between parts
-        // if a second new page was needed, keeping complete cache entries.
-        const auto limit=scene_storage->textures.page_count()+2;
+        // A full high-detail grid crosses multiple atlas boundaries.
+        // Stopping at a page boundary can leave half a body and several
+        // whole cars for the first camera cut. The grid and part tables
+        // already bound this work. Use the regular atlas allocator.
         const bool alternate=m.ReadU8(gp+0xe48)!=0;
         const RaceSceneFrame base{};
         unsigned checked=0,prepared=0;
-        for(unsigned i=0;i<count&&scene_storage->textures.page_count()<limit;++i){
+        for(unsigned i=0;i<count;++i){
             const auto car=m.ReadU32(0x80110ca0+4*i);
             // +0x8c2 is camera visibility, usually -1 on the starting grid.
             // The loaded model and its material references are already valid.
@@ -482,7 +491,7 @@ public:
             const unsigned before=checked;
             std::array<u32,57> ids{};
             for(unsigned n=0;n<ids.size();++n)ids[n]=m.ReadU32(table+4*n);
-            for(unsigned n=0;n<ids.size()&&scene_storage->textures.page_count()<limit;++n){
+            for(unsigned n=0;n<ids.size();++n){
                 const auto id=ids[n];
                 // Aliased parts can use different arch rules depending
                 // on the slot. Preserve the original first-use order.
@@ -496,10 +505,16 @@ public:
             if(checked!=before)++prepared;
         }
         scene_storage->grid_prepared=checked!=0;
+#ifdef __SWITCH__
         log_line("Switch grid %u cars, %u parts, %u resident models, %u atlas pages, warmed %u",
+#else
+        log_line("Vita grid %u cars, %u parts, %u resident models, %u atlas pages, warmed %u",
+#endif
                  count,checked,unsigned(scene_storage->cars.size()),scene_storage->textures.page_count(),prepared);
     }
+#endif
 
+#ifdef __SWITCH__
     void prepare_maps(SceneMemory& m,u32 gp,u32 base,u32 end){
         // The environment loader advances its output by one 16-byte PMX
         // per successful read. Only warm maps referenced by this track's
@@ -536,6 +551,13 @@ public:
     }
 #endif
 
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    // The resident mesh and its name are immutable until scene retirement.
+    const scene_geometry::TrackGeometry* resident_track(const std::string& name)const{
+        if(!scene_storage||scene_storage->track_name!=name||name==rejected_scene_track)return nullptr;
+        return &scene_storage->track;
+    }
+#endif
     template<class ReadTrack>
     const scene_geometry::TrackGeometry* load(const std::string& name,SceneMemory& memory,ReadTrack read_track,nfs4::graphics::AnimationTable source){
         if(name==rejected_scene_track)return nullptr;
@@ -762,6 +784,12 @@ public:
         const auto emit=[&](const SceneBuffers& buffers,const SceneBatch& batch,
                             const scene_geometry::ClipBasis& basis,bool write,bool palette,u32 color,
                             const std::array<float,4>* clip){
+            if(batch.bounds.outside(basis)){
+#ifdef NFS4_DIRECT_GXM
+                Backend::skip_batch();
+#endif
+                return;
+            }
             Backend::template submit_batch<Backend>(loaded,buffers,batch,basis,write,palette,color,clip);
         };
 #ifdef NFS4_SCENE_JOBS

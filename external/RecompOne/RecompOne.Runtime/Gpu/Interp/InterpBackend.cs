@@ -36,7 +36,7 @@ public sealed class InterpBackend : IGpuBackend
         _composed = _watch.Elapsed.TotalMilliseconds;
         // The startup deadline is relative to acquisition, not the end
         // of HUD composition. Never charge the first scene's cost twice.
-        if (_source == 64 && FirstDelayMs > 0)
+        if (_source == FrameTiming.RaceHz && FirstDelayMs > 0)
             FirstDelayMs = Math.Max(0, FirstDelayMs - (_composed - _acquired));
     }
     internal void Paced() => _paced = _watch.Elapsed.TotalMilliseconds;
@@ -345,7 +345,7 @@ public sealed class InterpBackend : IGpuBackend
     // The window already contains the final pose for this presentation.
     // Submit the exact offscreen endpoint while waiting for the swap. Leave
     // the blocking read and signalling in SceneProbe.Drain, after the swap.
-    internal bool CanPrepareProbe => _source == 64 && _interpolating && _lastPose &&
+    internal bool CanPrepareProbe => _source == FrameTiming.RaceHz && _interpolating && _lastPose &&
         _lastWeight < 1f && _recentProbe && _inner is GlCore { CanSubmitProbePass: true };
 
     internal void PrepareProbe()
@@ -358,7 +358,7 @@ public sealed class InterpBackend : IGpuBackend
 
     // Observation of a completed frame does not invalidate either source
     // graph. Keep both so that the next frame can still interpolate.
-    internal bool CanWrapProbe => _inner is GlCore { HasVisibilityTransfer: true } && Interp.EffectiveTarget > 64;
+    internal bool CanWrapProbe => _inner is GlCore { HasVisibilityTransfer: true } && Interp.EffectiveTarget > FrameTiming.RaceHz;
 
     internal IVisibilityTransfer? ReadSceneRegion(int x, int y, int w, int h, Span<ushort> px)
     {
@@ -367,7 +367,7 @@ public sealed class InterpBackend : IGpuBackend
         double start = trace ? _watch.Elapsed.TotalMilliseconds : 0;
         ComposeEndpoint();
         IVisibilityTransfer? transfer = null;
-        if (_inner is GlCore gl && (_source == 64 && Interp.EffectiveTarget > 64 ||
+        if (_inner is GlCore gl && (_source == FrameTiming.RaceHz && Interp.EffectiveTarget > FrameTiming.RaceHz ||
             x + w > Gpu.VramWidth || y + h > Gpu.VramHeight))
             transfer = gl.ReadVisibility(x, y, w, h, px);
         else _inner.ReadVram(x, y, w, h, px);
@@ -494,9 +494,10 @@ public sealed class InterpBackend : IGpuBackend
             // each one instead of skipping past the next interpolation pair.
             // Also keep a pair separated by less than half a simulation
             // tick when the first is still fresh. Never build up a backlog.
-            if (pending == 2 && !Interrupts.Turbo && _source == 64 &&
-                (Interp.EffectiveTarget is >= 50 and < 64 ||
-                 Interp.EffectiveTarget > 64 && _watch.Elapsed.TotalMilliseconds - _ready.Peek().PublishedMs < 500.0 / 64) &&
+            if (pending == 2 && !Interrupts.Turbo && _source == FrameTiming.RaceHz &&
+                (Interp.EffectiveTarget is >= 50 and < FrameTiming.RaceHz ||
+                 Interp.EffectiveTarget > FrameTiming.RaceHz &&
+                 _watch.Elapsed.TotalMilliseconds - _ready.Peek().PublishedMs < 500.0 / FrameTiming.RaceHz) &&
                 _ready.Peek().Scenes.Count != 0 && _ready.Peek().Scenes[0].Camera.Generation != 0)
                 pending = 1;
         }
@@ -535,7 +536,7 @@ public sealed class InterpBackend : IGpuBackend
         // Race scenes are published on the game's 64 Hz timer. VSync
         // history belongs to movies and menus and can be stale in a race.
         bool race = _current.Scenes.Count > 0 && _current.Scenes[0].Camera.Generation != 0;
-        _source = race ? 64 : VideoRate.Rate;
+        _source = race ? FrameTiming.RaceHz : VideoRate.Rate;
         if (_sampleEnabled && _sampleCount == 0)
             _sampleStart = _lastPresent > 0 ? _lastPresent : _watch.Elapsed.TotalMilliseconds;
         
@@ -680,9 +681,14 @@ public sealed class InterpBackend : IGpuBackend
         }
     }
 
-    internal int DuePose(int index) => _source == 64 && _interpolating && PaceMs > 0
-        ? InterpClock.DuePose(index, _frames, _watch.Elapsed.TotalMilliseconds - _frameStartMs, PaceMs)
-        : index;
+    internal int DuePose(int index)
+    {
+        if (_source != FrameTiming.RaceHz || !_interpolating || PaceMs <= 0 || _frames < 3) return index;
+        // Include time spent waiting behind the preceding swap. At lower
+        // rates preserve the fractional schedule relative to acquisition.
+        double start = _frames >= 4 ? _current.PublishedMs : _frameStartMs;
+        return InterpClock.DuePose(index, _frames, _watch.Elapsed.TotalMilliseconds - start, PaceMs);
+    }
 
     internal double AlignRaceDeadline(double deadline, double now, double debt)
     {
@@ -710,8 +716,8 @@ public sealed class InterpBackend : IGpuBackend
         return elapsed + _renderedMs / _rendered <= _budgetMs;
     }
 
-    internal bool EndpointReady => _source == 64 && _lastWeight >= 1f && _inner is GlCore;
-    internal bool FinalRacePose => _source == 64 && _lastPose && _interpolating && _inner is GlCore;
+    internal bool EndpointReady => _source == FrameTiming.RaceHz && _lastWeight >= 1f && _inner is GlCore;
+    internal bool FinalRacePose => _source == FrameTiming.RaceHz && _lastPose && _interpolating && _inner is GlCore;
     
     public void EndPresent()
     {

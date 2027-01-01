@@ -47,6 +47,26 @@ struct ViewStream {
     std::array<Store,3> stores{};
     unsigned cursor=0;
 
+    // Reserve the initial grid during loading. Keep the usual growth path
+    // for denser views and retain the same three GPU buffers across frames.
+    void bind_store(Store& store,size_t bytes){
+        if(!store.id)glGenBuffers(1,&store.id);
+        glBindBuffer(GL_ARRAY_BUFFER,store.id);
+        if(store.capacity<bytes){
+            constexpr size_t quantum=128*1024;
+            const auto capacity=((bytes+quantum-1)/quantum)*quantum;
+            glBufferData(GL_ARRAY_BUFFER,capacity,nullptr,GL_STREAM_DRAW);
+            if(const auto error=glGetError())unavailable("Switch scene stream resize",error);
+            store.capacity=capacity;
+        }
+    }
+    void prepare(){
+        constexpr size_t initial=64*1024;
+        ranges.reserve(512);
+        vertices.reserve(initial);
+        for(auto& store:stores)bind_store(store,initial*sizeof(mesh::Vertex));
+        glBindBuffer(GL_ARRAY_BUFFER,0);
+    }
     void release(){
         for(auto& store:stores){
             if(store.id)glDeleteBuffers(1,&store.id);
@@ -65,16 +85,15 @@ struct ViewStream {
         const auto start=unsigned(vertices.size());
         // Local indices may restart at zero for each published batch.
         // Check against the actual batch (including reflection ranges).
-        vertices.resize(start+size);
-        auto* dst=vertices.data()+start;
+        // Append the final value once, including any dynamic attributes.
         for(unsigned i=0;i<size;++i){
             const auto j=data.order[offset+i];
             if(j>=n)unavailable("Switch scene index outside batch",j);
-            auto& v=dst[i];
-            v=data.points[first+j];
+            auto v=data.points[first+j];
             if(uv){
                 v.u=uv[j].u; v.v=uv[j].v; v.color=uv[j].color;
             }else if(light)v.color=light[j];
+            vertices.push_back(v);
         }
         if(!ranges.empty()){
             auto& last=ranges.back();
@@ -93,16 +112,8 @@ struct ViewStream {
         // triangle count varies, with normal GL synchronization on wrap.
         auto& store=stores[cursor];
         cursor=(cursor+1)%stores.size();
-        if(!store.id)glGenBuffers(1,&store.id);
-        glBindBuffer(GL_ARRAY_BUFFER,store.id);
         const size_t bytes=vertices.size()*sizeof(mesh::Vertex);
-        if(store.capacity<bytes){
-            constexpr size_t quantum=128*1024;
-            const auto capacity=((bytes+quantum-1)/quantum)*quantum;
-            glBufferData(GL_ARRAY_BUFFER,capacity,nullptr,GL_STREAM_DRAW);
-            if(const auto error=glGetError())unavailable("Switch scene stream resize",error);
-            store.capacity=capacity;
-        }
+        bind_store(store,bytes);
         glBufferSubData(GL_ARRAY_BUFFER,0,bytes,vertices.data());
         if(const auto error=glGetError())unavailable("Switch scene stream upload",error);
         const auto& p=scene_program;

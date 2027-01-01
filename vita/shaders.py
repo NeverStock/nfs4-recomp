@@ -21,6 +21,19 @@ def extract(source):
             prefix+='#extension GL_OES_standard_derivatives : require\n'
         prefix+='precision highp float;\nprecision highp int;'
         result[name]=src.replace('#version 120',prefix,1)
+    # The Switch resolves the scene before painting the HD interface.
+    # Carry the guest mask bit through that pass, including transparent pixels.
+    result['SwitchSceneAA']='''#version 100
+precision highp float;
+precision highp int;
+varying vec2 vUv;
+uniform sampler2D uVram;
+vec3 sampleRGB(vec2 p) { return texture2D(uVram, p).rgb; }
+''' + strings['RaceAA'] + '''
+void main() {
+    gl_FragColor = vec4(resolveColor(vUv), texture2D(uVram, vUv).a);
+}
+'''
     return result
 
 def generate(root,output):

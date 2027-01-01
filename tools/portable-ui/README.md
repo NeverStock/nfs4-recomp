@@ -11,13 +11,14 @@ desktop artwork, HUD lookup tables or handheld diagrams.
 dotnet run -c Release --project tools/portable-ui -- .
 ```
 
-Keep the three generated files together in source control.
+Keep the four generated files together in source control.
 
+- `switch/font.a8.z` contains the 1216 × 1368 Switch coverage mask. Each 72 × 72 glyph has two texels of padding on every side.
 - `vita/portable.rgba.z` contains the 1024 × 1024 RGBA sheet.
 - `vita/portable_layout.hpp` maps glyphs, sprites and device-specific controls.
 - `vita/portable_hud_layout.hpp` maps race descriptors to cells.
 
-The handheld build scripts embed the sheet in the executable. A single-file
+The handheld build scripts embed the required sheets in each executable. A single-file
 update therefore carries the same artwork as a fresh installation. The map
 uses a separate texture generated from the active track at runtime.
 

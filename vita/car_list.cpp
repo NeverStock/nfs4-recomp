@@ -203,6 +203,11 @@ bool execute(){
 
 #ifdef __vita__
 SceUID signal=-1,thread=-1;
+#ifdef NFS4_INDEPENDENT_SIM
+// Only the simulation creates the list worker. The renderer may begin
+// submitting reflections while the producer starts it for the first time.
+std::atomic<SceUID> running_worker{-1};
+#endif
 int run(SceSize,void*){
     while(sceKernelWaitSema(signal,1,nullptr)>=0&&execute()){}
     return 0;
@@ -223,6 +228,9 @@ bool start_worker(){
     thread=sceKernelCreateThread("Draw list worker",run,0x10000100,0x8000,0,SCE_KERNEL_CPU_MASK_USER_0,nullptr);
     if(thread>=0&&sceKernelStartThread(thread,0,nullptr)>=0){
         std::atexit(close_worker);
+#ifdef NFS4_INDEPENDENT_SIM
+        running_worker.store(thread,std::memory_order_release);
+#endif
         return true;
     }
     if(thread>=0)sceKernelDeleteThread(thread);
@@ -315,7 +323,11 @@ void finish_car_surfaces(){
 }
 #else
 void start_car_surfaces(void (*job)()){
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    if(!Display_RaceActive||race_test_serial_lists()||running_worker.load(std::memory_order_acquire)<0){job();return;}
+#else
     if(!ensure_list_worker()){job();return;}
+#endif
     view_job=job;
     view_state.store(ViewState::Queued,std::memory_order_release);
     notify_worker();
@@ -336,7 +348,13 @@ void finish_car_surfaces(){
 }
 #endif
 #ifdef __vita__
-int draw_list_worker_id(){return thread;}
+int draw_list_worker_id(){
+#ifdef NFS4_INDEPENDENT_SIM
+    return running_worker.load(std::memory_order_acquire);
+#else
+    return thread;
+#endif
+}
 #endif
 void signal_list_worker(){
     road_requested.store(true,std::memory_order_release);

@@ -58,6 +58,12 @@ public sealed partial class GlCore
         if (_kDepth && _kOwner != 0 && !_ownerIds.TryGetValue(_kOwner, out owner) && _ownerIds.Count < 255)
             _ownerIds.Add(_kOwner, owner = _ownerIds.Count + 1);
         bool reset = _kDepth && rt!.StartMetalDepth(_depthScene);
+        if (reset) rt!.SceneAaPending = true;
+        if (_kHud && !_kDepth && rt is { MenuModelFrame: false })
+        {
+            int aa = BeginHdHud(rt);
+            if (aa != 0) Metal.metal_scene_aa(rt.Tex, aa);
+        }
         if (_carPasses.Count != 0) EndCarPass();
         fixed (CarPass* passes = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_carPasses))
         fixed (GlVertex* v = _verts)
@@ -104,6 +110,7 @@ public sealed partial class GlCore
         }
         if (right <= x || bottom <= y) return;
         rt.StartMetalDepth(_depthScene);
+        rt.SceneAaPending = true;
         var lights = scene.VertexLights;
         MeshUniforms u = new()
         {

@@ -15,6 +15,7 @@
 #include <chrono>
 #endif
 #include "renderer.hpp"
+#include "ground_effects.hpp"
 #include "portable_atlas.hpp"
 #include "../shared/graphics/display_options.hpp"
 #include "../shared/graphics/preview_material.hpp"
@@ -399,7 +400,7 @@ constexpr std::array<u32,64> light_mask(){
     return mask;
 }
 template<bool local>
-void prepare_vertices(const MeshPacket& p,PreparedBlock& block){
+void prepare_vertices(const MeshPacket& p,PreparedBlock& block,const Vertex* vertices_in){
     auto& output=direct_preparation?mesh_vertices:block.vertices;
     auto batch=p.state;
     batch.modulated=p.textured&&!p.raw;
@@ -413,16 +414,16 @@ void prepare_vertices(const MeshPacket& p,PreparedBlock& block){
         // depths for them. Ordinary HUD and rain lines have no inverse depth.
         batch.depth=p.n>=2;
         for(unsigned i=0;i<p.n;++i){
-            affine|=p.points[i].q==1.f;
-            batch.depth&=p.points[i].inv_depth>0;
+            affine|=vertices_in[i].q==1.f;
+            batch.depth&=vertices_in[i].inv_depth>0;
         }
     }
     const bool pixels=local&&(p.n==2||affine);
-    const auto shape=p.points[0].light;
+    const auto shape=vertices_in[0].light;
     const bool star=shape==LightShape::Star&&p.n==4&&!p.textured;
     if(star)batch.mode=SDL_BLENDMODE_BLEND;
     for(unsigned i=0;i<p.n;++i){
-        const auto& src=p.points[i];
+        const auto& src=vertices_in[i];
         float sx=src.x,sy=src.y;
         if constexpr(local){sx+=p.uv.x;sy+=p.uv.y;}
         float x=((sx-p.view.x)*p.fit+p.offset)*p.xscale;
@@ -505,8 +506,15 @@ void prepare_vertices(const MeshPacket& p,PreparedBlock& block){
     }
 }
 void prepare_mesh(const MeshPacket& p,PreparedBlock& block){
-    if(p.local)prepare_vertices<true>(p,block);
-    else prepare_vertices<false>(p,block);
+    if(p.local&&p.textured){
+        // The packet owns these four points. Apply the same slope bias on
+        // the geometry worker, before conversion to clip coordinates.
+        Vertex adjusted[4];
+        std::copy_n(p.points,4,adjusted);
+        adjust_ground_depth(adjusted,4);
+        prepare_vertices<false>(p,block,adjusted);
+    }else if(p.local)prepare_vertices<true>(p,block,p.points);
+    else prepare_vertices<false>(p,block,p.points);
 }
 void commit_mesh(PreparedBlock& block){
     if(block.batches.empty())return;
@@ -1241,6 +1249,15 @@ struct GxmSceneBackend : SceneLighting {
     using Texture=SDL_Texture*;
     struct Buffers : LightingSource {
         mesh::ResidentBuffer vertex_buffer,index_buffer;
+        // GXM geometry lives in USER_RW_UNCACHE. Keep the original indexed
+        // data for wheels in normal RAM for CPU clipping. Unclipped draws
+        // continue using the resident buffers directly.
+        std::vector<mesh::Vertex> clip_vertices;
+        std::vector<u16> clip_indices;
+        void retain_wheel(scene_geometry::ResidentMeshData& data){
+            clip_vertices.swap(data.vertices);
+            clip_indices.swap(data.indices);
+        }
         bool upload(const scene_geometry::ResidentMeshData& data){
             return data.indices.empty()||
                 (vertex_buffer.upload(data.vertices.data(),unsigned(data.vertices.size()*sizeof(mesh::Vertex)))&&
@@ -1305,7 +1322,10 @@ struct GxmSceneBackend : SceneLighting {
                                         {indices,count,true,vertices,false,dst,nullptr,
                                          !first&&write_depth&&cutout&&mode==SDL_BLENDMODE_BLEND},scene_filter()),"GXM terrain");
             };
-            if(!palettes[0]){
+            // With distance fog disabled every vertex selects palette zero
+            // with weight 256. The lighting stream is already opaque, so
+            // use it directly, including in the early-lighting path.
+            if(!palettes[0]||lighting.scale==0.f){
                 submit_layer(texture,ready?colors:nullptr,true);
                 return;
             }
@@ -1392,6 +1412,13 @@ struct GxmSceneBackend : SceneLighting {
         tints[tint_next++%4]={tint,count,dst};
         return dst;
     }
+    static inline unsigned culled=0;
+    static void skip_batch(){
+        ++culled;
+        // Early lighting ran before the final projection was available.
+        // Preserve its range indices for the remaining visible batches.
+        if(collecting&&preview_pending)jobs.emplace_back();
+    }
     static void begin_terrain(){
         for(auto& s:tints)s={};
         tint_next=0;
@@ -1399,6 +1426,8 @@ struct GxmSceneBackend : SceneLighting {
             static unsigned views=0;
             if(++views%600==0){
                 log_line("Vehicle tint streams: %u reused, %u colour words saved",tint_hits,tint_saved);
+                log_line("Offscreen batches skipped %u",culled);
+                culled=0;
                 tint_hits=tint_saved=0;
             }
         }
@@ -1449,6 +1478,10 @@ struct GxmSceneBackend : SceneLighting {
             auto* src=staged.get();
             for(unsigned i=0;i<jobs.size();++i){
                 auto& job=jobs[i];
+                if(!job.count){
+                    if(current)src+=preview.ranges[i].count;
+                    continue;
+                }
                 const bool hit=current&&preview.ranges[i].matches(job.source,job.count,job.pose.light,job.basis)&&
                                (!lighting.night||preview.ranges[i].same_pose(job.pose));
                 if(hit){job.colors=src;matched+=job.count;}
@@ -1484,6 +1517,10 @@ struct GxmSceneBackend : SceneLighting {
         const mesh::Vertex* stream=nullptr;
         if(clip&&*clip!=std::array<float,4>{}){
             static std::vector<mesh::Vertex> trimmed;
+            if(!buffers.clip_indices.empty()){
+                vertex=buffers.clip_vertices.data()+first_vertex;
+                index=buffers.clip_indices.data()+first_index;
+            }
             mesh::clip_wheel(trimmed,vertex,index,index_count,*clip,surface_data);
             if(trimmed.empty())return;
             vertex_count=index_count=unsigned(trimmed.size());
@@ -1544,7 +1581,21 @@ void release_race_scene(){
 
 const scene_geometry::TrackGeometry* load_race_scene(const std::string& name,Memory& memory){
 #ifdef NFS4_DIRECT_GXM
-    if(mesh_available&&mesh::scene_lighting_available())return race_renderer.load(name,memory);
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    if(pipeline::pending()){
+        if(const auto* track=race_renderer.resident_track(name))return track;
+        pipeline::acquire();
+    }
+#endif
+    if(mesh_available&&mesh::scene_lighting_available()){
+        auto* geometry=race_renderer.load(name,memory);
+#if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
+        // The producer still owns the scene here, before pipeline::prepare.
+        if(geometry&&game_cpu&&!Display_RaceActive)
+            race_renderer.prepare_grid(memory,game_cpu->GP);
+#endif
+        return geometry;
+    }
 #else
     (void)name;
     (void)memory;
@@ -1915,6 +1966,45 @@ bool graphics_preview(const Vertex* v,const Style& s,const direct::PreviewFace::
             p.view=t->rect;p.region=material.region;p.uv={a.l,a.t,a.r-a.l+1,a.b-a.t+1};
             p.fit=1.f;p.offset=0.f;p.xscale=t->xscale;p.yscale=t->yscale;
             p.texture_scale=atlas_uv;p.n=3;p.textured=true;p.raw=p.sprite=p.local=false;p.alpha=255;
+        });
+    }
+    return true;
+}
+// A prepared strip has a fixed four-corner layout, byte UVs and no owner.
+// Only reuse a live camera target. Changes to the clip, texture window or
+// depth convention must go through graphics_draw before another fast draw.
+bool graphics_tyre(const Vertex (&v)[4],const Style& s){
+    const auto* t=recent_target.target;
+    if(!t||!mesh_available||recent_target.stamp!=stamp||t->scene!=scene||!t->valid||
+       !t->wide||!t->dirty||!bound||bound!=t->image||camera_start||t->layout!=2||
+       drawing_hud()||s.fade||s.set||s.check||s.um||s.vm||s.uo||s.vo||
+       s.horizon_left||s.horizon_right||race_scene_effect_packet(0))return false;
+    const Rect request{s.l,s.t,s.r-s.l+1,s.b-s.t+1};
+    if(!same(recent_target.clip,request)||!same(t->guest_clip,request))return false;
+    int l=255,r=0,top=255,b=0;
+    for(const auto& a:v){
+        if(!a.decal||!(a.inv_depth>0))return false;
+        l=std::min(l,int(a.u));r=std::max(r,int(a.u));
+        top=std::min(top,int(a.v));b=std::max(b,int(a.v));
+    }
+    ++submitted;
+    if(t->native_clip.w<=0||t->native_clip.h<=0)return true;
+    l&=~15;top&=~15;r|=15;b|=15;
+    const int blend=(s.page>>5)&3;
+    const unsigned palette=((s.page>>7)&3)>=2?0u:s.clut&0x7fffu;
+    for(int pass=blend?1:0;pass<=(blend?2:0);++pass){
+        const auto m=page_image({s.page&0x19f,palette,l,top,r,b,0,0,0,0,pass,blend},
+                                nullptr,0,{},true,false);
+        if(!m.visible)continue;
+        auto mode=pass==2?SDL_BLENDMODE_ADD:SDL_BLENDMODE_BLEND;
+        if(pass==2&&blend==2)mode=static_cast<SDL_BlendMode>(mesh::subtract_blend);
+        preparation.emplace([&](MeshPacket& p){
+            std::copy_n(v,4,p.points);
+            p.state={m.texture,mode,t->native_clip,0,0,true,true,false,0,true,false};
+            p.state.page=m.page;p.state.sampling=scene_filter(false);
+            p.view=t->rect;p.region=m.region;p.uv={l,top,r-l+1,b-top+1};
+            p.fit=1.f;p.offset=0.f;p.xscale=t->xscale;p.yscale=t->yscale;
+            p.texture_scale=atlas_uv;p.n=4;p.textured=p.local=true;p.raw=p.sprite=false;p.alpha=255;
         });
     }
     return true;

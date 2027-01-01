@@ -25,6 +25,7 @@ internal static unsafe class Metal
     [DllImport(Lib)] internal static extern uint metal_buffer(void* data, int size);
     [DllImport(Lib)] internal static extern void metal_scene(uint target, int x, int y, int w, int h, uint* lights, int count, int reverse, int fx, void* camera);
     [DllImport(Lib)] internal static extern void metal_mesh(uint atlas, uint vertices, uint indices, uint offset, uint first, uint count, int light, int flags, void* uniforms);
+    [DllImport(Lib)] internal static extern void metal_scene_aa(uint target, int mode);
     [DllImport(Lib)] internal static extern void metal_display(uint src, uint dst, int x, int y, int w, int h, int mode);
     internal static uint RaceTexture;
     [DllImport(Lib)] internal static extern int metal_fx_capabilities();
@@ -59,7 +60,7 @@ internal static unsafe class Metal
         if (result == 0 && mode > 0) metal_spatial(texture, w, h);
     }
     [DllImport(Lib)] internal static extern void metal_spatial(uint texture, int width, int height);
-    [DllImport(Lib)] internal static extern int metal_begin_ui(int w, int h, float r, float g, float b);
+    [DllImport(Lib)] internal static extern int metal_begin_ui(int w, int h, float r, float g, float b, int unlocked);
     [DllImport(Lib)] internal static extern void metal_ui_buffers(void* vertices, int count, void* indices, int length);
     [DllImport(Lib)] internal static extern void metal_ui_draw(uint texture, int x, int y, int w, int h, uint vertex, uint index, uint count, float vivid);
     [DllImport(Lib)] internal static extern void metal_present();

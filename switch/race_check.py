@@ -62,6 +62,15 @@ def check(text, *, host=False, preview=False):
     if len(run) == 1:
         track, rivals, night, weather = map(int, run[0])
         require(f'Switch test grid {rivals+1} cars,' in text, 'Grid mismatch')
+        if 'Grid check scene ' in text:
+            # Count live cars, not just entries in the pre-race configuration.
+            grid = [tuple(map(int, row)) for row in re.findall(
+                r'^Grid check scene (\d+) racers (\d+) opponents (\d+) moving (\d+)', text, re.M)]
+            require([row[0] for row in grid] == [120, 600, 1800] and
+                    all(n == rivals+1 and others == rivals and moving <= rivals
+                        for _, n, others, moving in grid), 'Missing or duplicate AI cars')
+            require(any(moving == rivals for _, _, _, moving in grid),
+                    'Not all AI cars left the starting grid')
         require(f'Full race begin slot {track} laps 1 ' in text, 'Race setup mismatch')
         require(f'Race weather {weather} night {night}' in text, 'Weather or time mismatch')
         require(re.search(fr'Native race scene loaded zTr{track:02d}[NSW]?\.grp:', text, re.I),
@@ -70,6 +79,9 @@ def check(text, *, host=False, preview=False):
                           r'GL status (?!0000)[\da-fA-F]{4}', text), 'Runtime or GPU failure')
     finish = re.search(r'Full race finish scene (\d+) laps 1/1 state 2', text)
     result = re.search(r'Full race results scene (\d+) frames 60\b', text)
+    first_views = re.findall(r'^Switch first race view (\d+) begin through swap ([\d.]+) ms', text, re.M)
+    sequences = re.findall(r'^Switch race swaps (\d+) last view (\d+) sequence errors (\d+)', text, re.M)
+    native_start = bool(first_views or sequences)
     require(finish and result and finish.end() < result.start() and
             int(finish[1]) < int(result[1]), 'Missing finish or 60 result frames')
     direct = re.findall(r'Direct frames=\d+[^\n]*', text)
@@ -117,11 +129,24 @@ def check(text, *, host=False, preview=False):
                     'Incomplete applet shutdown or borrowed pages left in the game heap')
         scenes = re.findall(r'Race [\d.]+s: (\d+) presents, (\d+) scene starts, '
                             r'(\d+) distinct native scenes, \d+ GPU / (\d+) guest primitives', text)
+        if native_start:
+            # A race with no loading-page swap starts on native view 1.
+            # Count every scene independently from the interval samples.
+            require(len(first_views) == 1 and first_views[0][0] == '1' and
+                    0 < float(first_views[0][1]) <= 17.67, 'Missing or late first native race view')
+            require(result and sequences == [(result[1], result[1], '0')],
+                    'Missing, repeated or out-of-order race views through results')
+            require(scenes, 'Missing native scene reports')
+            if first_views and sequences:
+                print(f'First native view {first_views[0][1]} ms, {sequences[0][0]} swaps, '
+                      f'{sequences[0][2]} sequence errors')
         if scenes:
             repeated = sum(int(p)-int(d) for p, _, d, _ in scenes)
             print(f'{repeated} repeated pages in {len(scenes)} scene reports')
-            # The first swap can show the previous loading page.
-            require(all(int(p) == int(s) and 0 <= int(p)-int(d) <= int(i == 0) and int(g) == 0
+            # PutDispEnv presents the previous view after starting the next.
+            # Older journals include an extra swap of the loading page.
+            require(all(int(s) == int(p) + int(native_start and i == 0) and
+                        0 <= int(p)-int(d) <= int(not native_start and i == 0) and int(g) == 0
                         for i, (p, s, d, g) in enumerate(scenes)),
                     'Repeated race frames, skipped scenes or legacy primitives')
     rows = SAMPLE.findall(text)
@@ -140,13 +165,16 @@ def check(text, *, host=False, preview=False):
         if all(row[7] for row in rows):
             print(f'{jitter} intervals over 17.67 ms')
         if not host:
+            if native_start:
+                require(calls, 'Missing swap call gap measurements')
             if calls:
                 # Builds with entry-to-entry timings flush their last partial
                 # sample at shutdown, including the transition to results.
                 delayed = sum(int(n) for n, _ in calls)
                 call_max = max(float(gap) for _, gap in calls)
                 print(f'{delayed} swap call gaps over 17.67 ms, max {call_max:.2f} ms')
-                require(result and len(calls) == len(rows) and frames == int(result[1]),
+                require(result and len(calls) == len(rows) and
+                        frames + int(native_start) == int(result[1]),
                         'Incomplete race timing coverage through results')
                 require(not delayed and call_max <= 17.67, 'Unstable swap submissions')
                 require(re.search(r'Reset sound banks completed scene \d+ slices [1-9]\d* peak us \d+',

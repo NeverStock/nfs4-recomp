@@ -56,6 +56,9 @@ vec4 texel(vec2 xy){
     // Even constant bounds are perspective-interpolated on GLES 2. A
     // high tap of 4-epsilon must address lane 0 in the next packed word.
     vec2 v=mod(floor(xy+0.5),256.0);
+#ifdef EXPANDED_PAGE
+    vec4 t=texture2D(uVram,(v+0.5)/256.0);
+#else
     vec4 t;
     if(modes.x<1.5){
         float lanes=modes.x<0.5?4.0:2.0;
@@ -68,6 +71,7 @@ vec4 texel(vec2 xy){
         float index=mod(floor(value/divisor),lanes==2.0?256.0:16.0);
         t=word(bases.zw+vec2(index,0.0));
     }else t=word(bases.xy+v);
+#endif
     if(all(equal(t,vec4(0.0))))return vec4(0.0);
     vec3 rgb=clamp(t.rgb*color*(255.0/128.0),0.0,1.0);
     // In a subtractive texture the high bit applies per texel. Preserve
@@ -107,7 +111,63 @@ void main(){
 )GLSL";
 GLuint id=0;
 GLint scale=-1,effect=-1,subtract_pass=-1;
+GLuint expanded=0;
+GLint page_scale=-1,page_effect=-1,page_subtract=-1;
+struct PageSlot {
+    nfs4switch::EffectPage key{};
+    GLuint image=0;
+    bool valid=false;
+    int l,t,r,b;
+};
+constexpr unsigned capacity=8;
+PageSlot pages[capacity];
+unsigned next_page=0,decoded=0,cached_triangles=0;
+bool changing=false;
+void invalidate(int x,int y,int w,int h){
+    for(auto& slot:pages)if(slot.valid&&slot.key.changed(x,y,w,h))slot.valid=false;
+}
+GLuint page_texture(const GpuVertex* vertices,int count){
+    unsigned page=unsigned(vertices->page),clut=unsigned(vertices->clut);
+    if(!expanded||page>=256||changing)return 0;
+    page&=0x9f;
+    clut&=0x7fff;
+    // Animated palettes often touch only a small sprite. Include a gutter
+    // for interpolation error and round outward to packed-word boundaries.
+    int l=256,t=256,r=0,b=0;
+    for(int i=0;i<count;i+=3){
+        const auto* uv=vertices[i].bounds;
+        if(!(uv[0]>=0&&uv[1]>=0&&uv[2]<=255&&uv[3]<=255))return 0;
+        l=std::min(l,std::max(0,int(uv[0])-1)&~15);
+        t=std::min(t,std::max(0,int(uv[1])-1)&~15);
+        r=std::max(r,std::min(256,(int(uv[2])+18)&~15));
+        b=std::max(b,std::min(256,(int(uv[3])+18)&~15));
+    }
+    for(auto& slot:pages)
+        if(slot.valid&&slot.key.page==page&&slot.key.clut==clut&&
+           slot.l<=l&&slot.t<=t&&slot.r>=r&&slot.b>=b)return slot.image;
+    auto& slot=pages[next_page++%capacity];
+    if(!slot.image)slot.image=texture(0,256,256);
+    else bind(0,slot.image);
+    static u32 pixels[256*256];
+    slot.key={page,clut};
+    slot.l=l;slot.t=t;slot.r=r;slot.b=b;
+    slot.key.decode(vram,pixels,expand_word,l,t,r,b);
+    glTexSubImage2D(GL_TEXTURE_2D,0,l,t,r-l,b-t,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    slot.valid=true;
+    ++decoded;
+    return slot.image;
+}
 void init(){
+    std::string decoded_fs(fs);
+    decoded_fs.insert(decoded_fs.find('\n')+1,"#define EXPANDED_PAGE 1\n");
+    expanded=program(vs,decoded_fs.c_str(),true,true);
+    if(expanded){
+        glUseProgram(expanded);
+        glUniform1i(glGetUniformLocation(expanded,"uVram"),0);
+        page_scale=glGetUniformLocation(expanded,"uFbInv");
+        page_effect=glGetUniformLocation(expanded,"uEffect");
+        page_subtract=glGetUniformLocation(expanded,"uSubtractPass");
+    }
     id=program(vs,fs,true);
     scale=glGetUniformLocation(id,"uFbInv");
     effect=glGetUniformLocation(id,"uEffect");
@@ -138,22 +198,36 @@ void draw_effect(const GpuVertex* v,int count,Rect clip,Rect view,unsigned op,bo
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);
-    glUseProgram(id);
-    glUniform2f(scale,2.f/view.w,2.f/view.h);
-    glUniform1f(effect,float(op+1));
-    bind(0,vram_tex);
     vertex_attributes(v);
     const GLenum mode=triangles?GL_TRIANGLES:GL_TRIANGLE_STRIP;
-    if(op==3){
-        glUniform1i(subtract_pass,1);
-        glBlendEquation(GL_FUNC_REVERSE_SUBTRACT);
-        glDrawArrays(mode,0,count);
-        if(!triangles)glUniform1i(subtract_pass,2);
+    // Large groups of overlapping smoke particles share one CLUT. Decode
+    // it once rather than fetching packed words and palettes per filter tap.
+    // Preserve the original triangle order, coverage and four-tap minification.
+    for(int first=0;first<count;){
+        int end=count;
+        if(triangles){
+            end=first+3;
+            while(end<count&&v[end].page==v[first].page&&v[end].clut==v[first].clut)end+=3;
+        }
+        const GLuint image=end-first>=12?page_texture(v+first,end-first):0;
+        if(image)cached_triangles+=unsigned(end-first)/3;
+        const auto pass=image?page_subtract:subtract_pass;
+        glUseProgram(image?expanded:id);
+        glUniform2f(image?page_scale:scale,2.f/view.w,2.f/view.h);
+        glUniform1f(image?page_effect:effect,float(op+1));
+        bind(0,image?image:vram_tex);
+        if(op==3){
+            glUniform1i(pass,1);
+            glBlendEquation(GL_FUNC_REVERSE_SUBTRACT);
+            glDrawArrays(mode,first,end-first);
+            if(!triangles)glUniform1i(pass,2);
+        }
+        glBlendEquation(GL_FUNC_ADD);
+        if(op!=3||!triangles)glDrawArrays(mode,first,end-first);
+        if(op==3)glUniform1i(pass,0);
+        glUniform1f(image?page_effect:effect,0);
+        first=end;
     }
-    glBlendEquation(GL_FUNC_ADD);
-    if(op!=3||!triangles)glDrawArrays(mode,0,count);
-    if(op==3)glUniform1i(subtract_pass,0);
-    glUniform1f(effect,0);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     glDisable(GL_BLEND);
     glDisable(GL_STENCIL_TEST);

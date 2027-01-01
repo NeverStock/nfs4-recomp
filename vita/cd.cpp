@@ -365,10 +365,17 @@ void tick_cd(Cpu& c,Memory& m){
 #if (defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)) || defined(__SWITCH__)
         // A seek can already be reading this sector on the I/O thread.
         // Leave the deadline and FIFO untouched until the transfer finishes.
-        // Data only. XA, synchronous banks, failed reads and a full catch-up
-        // window keep the regular path, including synchronous fallback.
+        // The number of callbacks per poll is separate from the lifetime
+        // of a pending read. Issuing a second blocking read for the same
+        // sector can stall both the music clock and the scene producer.
+        // Failed requests retire to Empty and use the synchronous path.
+#ifdef __vita__
+        const bool defer_pending=Display_RaceActive||now-cd.last_sector<8*interval;
+#else
+        const bool defer_pending=now-cd.last_sector<8*interval;
+#endif
         if(cd.lba>=0&&game_disc&&game_disc->streamed_sector(u32(cd.lba))&&!(cd.mode&0x40)&&!cd.xa_only&&
-           !preloading(cd.lba)&&now-cd.last_sector<8*interval&&
+           !preloading(cd.lba)&&defer_pending&&
            !(scan.sliced&&game_disc->cached_effect(u32(cd.lba)))&&
            game_disc->loading_sector(u32(cd.lba)))break;
 #endif

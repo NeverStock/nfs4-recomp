@@ -2,6 +2,8 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <algorithm>
+#include <memory>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
@@ -35,9 +37,72 @@ struct Resource {
     }
 };
 
-// One in-order command queue owned by the host thread. Command buffers retain
-// resources until completion even if a scene is retired by the managed cache.
+// At unlocked rates above refresh, waiting for a drawable can consume
+// several simulation poses. Keep just the newest fully composited surface.
+// Both the render and the exact RGBA16Float copy use the same ordered queue.
+// The worker owns no renderer pointers and can finish after a resize or quit.
+struct LatestFrame {
+    std::mutex lock;
+    Texture pending=nil;
+    bool acquiring=false;
+    double submitted=0;
+};
+
+static void submitOutput(const std::shared_ptr<LatestFrame> &slot, CAMetalLayer *layer,
+                         id<MTLCommandQueue> queue, id<MTLCommandBuffer> render,
+                         Texture image, bool trace) {
+    // Serialize the two commits, never the wait for a drawable. The same
+    // texture can be overwritten only before or after a complete copy.
+    auto state=slot;
+    std::lock_guard guard(state->lock);
+    [render commit];
+    if (trace) {
+        state->submitted=CACurrentMediaTime();
+        std::fprintf(stderr,"[Metal render] %.6f\n",state->submitted);
+    }
+    state->pending=image;
+    if (state->acquiring) return;
+    state->acquiring=true;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0), ^{
+        @autoreleasepool {
+            auto drawable=[layer nextDrawable];
+            std::lock_guard locked(state->lock);
+            auto source=state->pending;
+            state->pending=nil;
+            state->acquiring=false;
+            if (!source || !drawable || source.width!=drawable.texture.width ||
+                source.height!=drawable.texture.height) return;
+            auto copy=[queue commandBuffer];
+            auto blit=[copy blitCommandEncoder];
+            [blit copyFromTexture:source toTexture:drawable.texture];
+            [blit endEncoding];
+            double submitted=state->submitted;
+            if (submitted) [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+                std::fprintf(stderr,"[Metal timing] %.6f %.6f\n",submitted,d.presentedTime);
+            }];
+            [copy addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+                if (cb.error) NSLog(@"[Metal] output copy failed: %@",cb.error);
+            }];
+            [copy presentDrawable:drawable];
+            [copy commit];
+        }
+    });
+}
+
 struct Renderer {
+    std::shared_ptr<LatestFrame> latest;
+    Texture output;
+    bool outputPending=false;
+    void retireOutput() {
+        if (!latest) return;
+        {
+            std::lock_guard guard(latest->lock);
+            latest->pending=nil;
+        }
+        latest.reset();
+        output=nil;
+        layer.framebufferOnly=YES;
+    }
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLCommandBuffer> commands;
@@ -46,13 +111,14 @@ struct Renderer {
     CAMetalLayer *layer;
     id<CAMetalDrawable> drawable;
     Render encoder;
-    Texture active, activeHud, fallback, scratch, displayHud;
+    Texture active, activeHud, fallback, scratch, displayHud, sceneAa;
     simd_float4 hudRegion{};
     MetalSpatial spatial;
     unsigned spatialKey;
     MetalTemporal temporal;
     unsigned displaySource,displayKey,hudKey,temporalKey;
     int displayMode;
+    int tracedSceneAA=0;
     simd_uint2 displayOrigin;
     Compute readWords, writeWords, resolve;
     Pipeline pipelines[Shaders][2];
@@ -91,7 +157,12 @@ struct Renderer {
         [commands addCompletedHandler:^(id<MTLCommandBuffer> cb) {
             if (cb.error) NSLog(@"[Metal] command buffer failed: %@",cb.error);
         }];
-        [commands commit];
+        // A visibility readback can submit the UI before metal_present.
+        // Publish it exactly once, with the command buffer that wrote it.
+        if (outputPending) {
+            outputPending=false;
+            submitOutput(latest,layer,queue,commands,output,tracePresents);
+        } else [commands commit];
         if (wait) [commands waitUntilCompleted];
         commands = nil;
         arena = nil;
@@ -181,7 +252,7 @@ struct Renderer {
 };
 
 Renderer *gpu;
-struct Region { int x,y,w,h,scale,mode; };
+struct Region { int x,y,w,h,scale,mode,keepMask=0,pad=0; };
 // Layout shared with the sequential C# structs and the Metal vertex functions.
 struct PrimVertex {
     float xy[2], color[3], clut, page, uv[2], w, bounds[4], inverseZ, clip, layer;
@@ -341,6 +412,7 @@ EXPORT int metal_fx_capabilities() {
 EXPORT void metal_shutdown() {
     if (!gpu) return;
     gpu->commit(true);
+    gpu->retireOutput();
     [gpu->probeCommands waitUntilCompleted];
     // GLFW is closing this window. Restore the app's menu and Dock policy
     // without modifying a window that AppKit may have put in full screen.
@@ -617,6 +689,30 @@ EXPORT void metal_mesh(unsigned atlas,unsigned vertices,unsigned indices,unsigne
     [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt16
                  indexBuffer:i indexBufferOffset:first*2];
 }
+// Resolve at the camera resolution before either native or MetalFX HUD
+// capture. Only the color attachment changes. The resource key stays stable.
+EXPORT void metal_scene_aa(unsigned target,int mode) {
+    @autoreleasepool {
+        auto &s=*gpu;
+        auto &color=s.resources.at(target).tex;
+        int w=(int)color.width,h=(int)color.height;
+        if (!s.sceneAa || s.sceneAa.width!=color.width || s.sceneAa.height!=color.height)
+            s.sceneAa=s.make(w,h);
+        if (!s.sceneAa) return;
+        s.target(s.sceneAa,nil,true);
+        s.select(Display);
+        Region r{0,0,w,h,1,mode,1};
+        [s.encoder setFragmentBytes:&r length:sizeof(r) atIndex:0];
+        [s.encoder setFragmentTexture:color atIndex:0];
+        [s.encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        s.end();
+        std::swap(color,s.sceneAa);
+        if (s.tracePresents && s.tracedSceneAA!=mode) {
+            s.tracedSceneAA=mode;
+            std::fprintf(stderr,"[Metal] FXAA %d before HD HUD at %dx%d\n",mode,w,h);
+        }
+    }
+}
 EXPORT void metal_display(unsigned src,unsigned dst,int x,int y,int w,int h,int mode) {
     @autoreleasepool {
         auto &s=*gpu;
@@ -695,7 +791,7 @@ EXPORT int metal_temporal(unsigned key,int w,int h,int outputRate) {
         return result;
     }
 }
-EXPORT int metal_begin_ui(int w,int h,float r,float g,float b) {
+EXPORT int metal_begin_ui(int w,int h,float r,float g,float b,int unlocked) {
     @autoreleasepool {
         auto &s=*gpu;
         s.end();
@@ -704,12 +800,33 @@ EXPORT int metal_begin_ui(int w,int h,float r,float g,float b) {
         if (backing>0 && s.layer.contentsScale!=backing) s.layer.contentsScale=backing;
         CGSize size=CGSizeMake(w,h);
         if (!CGSizeEqualToSize(s.layer.drawableSize,size)) s.layer.drawableSize=size;
-        s.drawable=[s.layer nextDrawable];
-        if (!s.drawable) return 0;
+        bool latest=unlocked && s.displayKey && !s.layer.displaySyncEnabled && !s.temporalKey;
+        if (!latest || s.output.width!=w || s.output.height!=h) s.retireOutput();
+        if (latest && !s.output) {
+            auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:outputFormat
+                                                                    width:w height:h mipmapped:NO];
+            d.storageMode=MTLStorageModePrivate;
+            d.usage=MTLTextureUsageRenderTarget;
+            s.output=[s.device newTextureWithDescriptor:d];
+            if (s.output) {
+                s.latest=std::make_shared<LatestFrame>();
+                s.layer.framebufferOnly=NO;
+            }
+        }
+        if (s.output) {
+            // Execute the world and resolve during CPU pacing. The final UI
+            // pass stays on the same queue and owns the output texture.
+            s.commit();
+            s.outputPending=true;
+        }
+        else {
+            s.drawable=[s.layer nextDrawable];
+            if (!s.drawable) return 0;
+        }
         // The theme background is specified in sRGB, like the other UI colors.
         auto linear=[](double c) { return c<=.04045 ? c/12.92 : pow((c+.055)/1.055,2.4); };
         double red=linear(r),green=linear(g),blue=linear(b);
-        s.target(s.drawable.texture,nil,true,MTLClearColorMake(
+        s.target(s.output ?: s.drawable.texture,nil,true,MTLClearColorMake(
             .822462*red+.177538*green, .033194*red+.966806*green,
             .017083*red+.072397*green+.910520*blue,1));
         s.select(UI);

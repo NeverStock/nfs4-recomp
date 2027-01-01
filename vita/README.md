@@ -139,7 +139,7 @@ returns to the graphics settings.
 | Smooth Movies | On | Off |
 | Movie Size | Original (4:3) | Stretch |
 | 3D Filter | Linear | Point |
-| Race Graphics → Anti-Aliasing | Off | SSAA 2X |
+| Race Graphics → Antialiasing | Off | SSAA 2X |
 | Race Graphics → Draw Distance | 100% | 75%, 125%, 150%, 200%, 300%, 400%, Unlimited |
 | Race Graphics → Fog Distance | 100% | 75%, 125%, 150%, 200%, Off |
 | Race Graphics → Rival Models | Auto | Max |
@@ -402,6 +402,12 @@ pressed or a physical stick is moved. It exercises steering and instant look-bac
 counts unique rendered scenes per measurement interval.
 Host saves are isolated under `build/vita/host/`.
 
+The right stick uses the desktop angle immediately outside a radius of 21
+input units and recentres on release. Add `--rivals 7 --look-test quick` to
+an offline full race test to check the maximum grid and two rear-view taps.
+Each AI driver uses the loaded player model. The journal records the moving
+opponents and the projected shadow relative to the body.
+
 For the portable camera test, add `--look-test` to
 `--launch --test-drive --track 3 --native-scene --full-race --laps 1 --night 0 --weather 0`.
 This writes `look_test=1` to the one-shot marker. During the drive, 820
@@ -409,6 +415,13 @@ scripted right-stick samples exercise the centre threshold, both directions
 of rotation, shallow rear deflection and release. Run
 `python tools/check_look_trace.py startup.log` to compare the final camera
 and car poses. The synthetic samples do not measure physical stick drift.
+
+Use `--look-test parked` to add a standing start (`look_test=3`). The car
+stays still during two camera turns before the regular drive begins.
+Run `python tools/check_look_trace.py --parked startup.log` to check the
+camera, projected car position and shadow. Both variants also simulate
+uneven polling after the moving turns. The parked test also records 3,600
+driving frames with a neutral right stick. All inputs are local to the test.
 
 To inspect motion on the device, add `--motion-capture` to a deployment with
 `--launch --test-drive --track 6 --native-scene`. Choose a track explicitly.
@@ -707,6 +720,14 @@ saved journal with `python tools/check_motion_trace.py startup.log`.
 The raw and displayed ratios are stored in thousandths. The jump counters
 use a threshold of 1.7 times the adjacent mean. Use the flip trace below
 to check for missed refreshes separately.
+
+For a daylight track 3 test with `look_test=3`, run
+`python tools/check_look_trace.py --parked startup.log`. Leave the right
+stick centred after the automatic turns to include the hands-off segment.
+The test measures the height of the projected body and the vertical
+distance between its pivot and the shadow. A common height correction
+uses the four suspension contacts and leaves their relative slopes intact.
+`Offscreen batches skipped` counts fully clipped groups per 600 views.
 
 In a full direct GXM driving test, the game stores timestamps in process
 memory and writes `frame-times.bin` after the last measured results frame.

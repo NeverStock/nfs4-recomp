@@ -26,6 +26,11 @@ struct RaceScale {
             id=0;
         }
     } filter,sharpen;
+    // Keep one spare color attachment. The original page retains its depth
+    // and stencil buffers, and pending camera work stays on the GPU.
+    GLuint aa_program=0,aa_color=0;
+    GLint aa_mode=-1;
+    bool aa_reported=false;
     Target scene,intermediate;
     Target* page=nullptr;
     unsigned mode=0;
@@ -39,6 +44,10 @@ struct RaceScale {
     }
     void release(){
         if(page)finish();
+        if(aa_color)glDeleteTextures(1,&aa_color);
+        if(aa_program)glDeleteProgram(aa_program);
+        aa_color=aa_program=0;
+        aa_reported=false;
         destroy(scene);
         destroy(intermediate);
         filter.release();
@@ -50,6 +59,15 @@ struct RaceScale {
         if(prepared)return;
         prepared=true;
         const auto& options=nfs4::graphics::display;
+        if(options.aa&&options.hd_ui){
+            aa_program=program(shader::FullscreenVs120,shader::SwitchSceneAA);
+            aa_mode=glGetUniformLocation(aa_program,"uRaceAA");
+            glUseProgram(aa_program);
+            glUniform1i(glGetUniformLocation(aa_program,"uVram"),0);
+            glUniform2f(glGetUniformLocation(aa_program,"uPixel"),1.f/width,1.f/height);
+            aa_color=texture(0,width,height,true);
+            glUseProgram(0);
+        }
         constexpr int sizes[][2]={{992,558},{854,480},{752,423},{640,360}};
         constexpr const char* modes[]={"Off","Bilinear","Bicubic","FSR 1"};
         const unsigned q=options.upscale_quality;
@@ -81,6 +99,31 @@ struct RaceScale {
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_STENCIL_TEST);
         glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    }
+    void before_hud(Target& target){
+        const auto& options=nfs4::graphics::display;
+        if(target.aa_resolved||!aa_program||!options.aa||!options.hd_ui)return;
+        // FXAA sees the resolved 3D image only. Filtering the final page
+        // turns small timing dots and speed units into forked strokes.
+        flush_batch();
+        fullscreen();
+        glBindFramebuffer(GL_FRAMEBUFFER,target.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,aa_color,0);
+        glViewport(0,0,width,height);
+        glUseProgram(aa_program);
+        glUniform1i(aa_mode,options.aa);
+        bind(0,target.color);
+        for(unsigned i=1;i<8;++i)glDisableVertexAttribArray(i);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,0,quad);
+        glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+        std::swap(target.color,aa_color);
+        target.aa_resolved=true;
+        if(!aa_reported){
+            if(const auto error=glGetError())unavailable("Switch pre-HUD FXAA",error);
+            log_line("Switch FXAA mode %u before native HD HUD",options.aa);
+            aa_reported=true;
+        }
     }
     Target* select(Target* target,bool camera){
         if(page){
@@ -123,6 +166,7 @@ struct RaceScale {
             }else filter.draw(scene,*page);
         }
         page->scene=scene.scene;
+        page->aa_resolved=false;
         page->valid=page->wide=page->changed=true;
         page=nullptr;
     }

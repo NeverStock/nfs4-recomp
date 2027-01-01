@@ -320,7 +320,25 @@ bool start_audio_output(){
         buffers[i]={nullptr,pcm[i],page_bytes,samples_bytes,0};
     rc=audoutStartAudioOut();
     if(R_FAILED(rc)){audoutExit();return fail("start",rc);}
-    rc=threadCreate(&mixer,switch_mixer,nullptr,nullptr,0x10000,0x25,-2);
+    // The high-priority 10 ms mixer can preempt the render thread while
+    // EGL is handing a buffer to the compositor. Prefer another permitted
+    // application core. A restricted applet must still be able to play audio.
+    u64 allowed=0;
+    const int game_core=svcGetCurrentProcessorNumber();
+    int audio_core=-2;
+    if(R_SUCCEEDED(svcGetInfo(&allowed,InfoType_CoreMask,CUR_PROCESS_HANDLE,0))){
+        for(int i=2;i>=0;--i)if(i!=game_core&&(allowed&(1ULL<<i))){
+            audio_core=i;
+            break;
+        }
+    }
+    rc=threadCreate(&mixer,switch_mixer,nullptr,nullptr,0x10000,0x25,audio_core);
+    if(R_FAILED(rc)&&audio_core!=-2){
+        audio_core=-2;
+        rc=threadCreate(&mixer,switch_mixer,nullptr,nullptr,0x10000,0x25,audio_core);
+    }
+    log_line("Switch game core %d, audio core %d, process mask %llx",
+             game_core,audio_core,static_cast<unsigned long long>(allowed));
     if(R_SUCCEEDED(rc)){
         rc=threadStart(&mixer);
         if(R_FAILED(rc))threadClose(&mixer);

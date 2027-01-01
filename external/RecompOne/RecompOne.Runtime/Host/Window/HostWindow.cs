@@ -647,7 +647,15 @@ public static partial class HostWindow
         _imgui.Render();
         // DoRender swaps after this callback. Resolve the game image and HUD
         // before waiting, to keep their variable cost out of the swap interval.
-        if (_scheduled is { } scheduled) Runtime.BeforeSwap(scheduled);
+        if (_scheduled is { } scheduled)
+        {
+            // Give the driver the complete frame while the CPU waits for
+            // the deadline. Flush submits work without waiting on a fence.
+            if (scheduled.SourceRate == Hle.FrameTiming.RaceHz && scheduled.PaceMs is > 0 and <= 5 &&
+                Runtime.RemainingPresentMs > .4)
+                gl.Flush();
+            Runtime.BeforeSwap(scheduled);
+        }
     }
 
     private static void OnClosing()

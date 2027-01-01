@@ -135,13 +135,23 @@ struct DiscCache {
         }
         return false;
     }
-    void request(unsigned first){
+    // A seek can land on the oldest ready block. Keep the entire playback
+    // window resident while filling its holes, even if the cursor wraps.
+    void hint_stream(unsigned lba){
+        if(lba>0x7fffffffu/SectorBytes)return;
+        const auto first=lba&~(Sectors-1);
+        const unsigned count=lba-first>=Sectors/2?3:2;
+        for(unsigned i=0;i<count;++i)
+            request(first+i*Sectors,first,count*Sectors);
+    }
+    void request(unsigned first,unsigned keep=0,unsigned span=0){
         if(first%Sectors||first>0x7fffffffu/SectorBytes)return;
         for(auto& slot:items)if(slot.first==first&&slot.state.load(std::memory_order_acquire)!=Empty)return;
         for(unsigned i=0;i<slots;++i){
             auto& slot=items[(cursor+i)%slots];
             const auto state=slot.state.load(std::memory_order_acquire);
             if(state!=Ready&&state!=Empty)continue;
+            if(state==Ready&&slot.first-keep<span)continue;
             slot.first=first;
             cursor=(cursor+i+1)%slots;
             slot.state.store(Requested,std::memory_order_release);

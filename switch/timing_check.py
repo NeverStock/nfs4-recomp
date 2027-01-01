@@ -91,6 +91,22 @@ int main(){
     assert(logs==reports+1&&!stats.intervals);
     stats.finish();
     assert(logs==reports+1);
+    {
+        using namespace std::chrono;
+        FrameStats race;
+        auto base=FrameStats::Time{}+seconds(1);
+        auto step=[&](int start,int before,int after,double sleep){
+            race.present(FrameStats::Race,0,base+milliseconds(before),base+milliseconds(after),
+                         sleep,0,base+milliseconds(start));
+        };
+        step(1,3,4,0);
+        step(17,20,21,2);
+        step(39,40,42,0);
+        assert(race.work_sum==29&&race.work_count==2&&race.work_peak==18&&race.work_over==1);
+        assert(race.max_gap==21&&race.max_swap==2&&race.longest_submission==20);
+        race.present(FrameStats::Menu,1,base+milliseconds(50),base+milliseconds(51));
+        assert(!race.work_count&&!race.work_sum&&!race.work_peak&&!race.work_over);
+    }
     Cpu c;Memory m;
     for(int i=0;i<120;i++)LibEtc_VSync(c,m);
     assert(presents==120&&polls==120&&!waits);

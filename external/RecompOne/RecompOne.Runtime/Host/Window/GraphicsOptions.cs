@@ -142,7 +142,7 @@ public static partial class HostWindow
                     view.SetInt(nameof(RaceUpscaler), Next(choices, mode, d))));
             }
             int aa = RaceAA, draw = DrawDistance, fog = FogDistance;
-            rows.Add(new("ANTI-ALIASING", aaNames[aa], d => view.SetInt("RaceAA", Next(aaModes, aa, d))));
+            rows.Add(new("ANTIALIASING", aaNames[aa], d => view.SetInt("RaceAA", Next(aaModes, aa, d))));
             rows.Add(new("DRAW DISTANCE", draw == 0 ? "UNLIMITED" : $"{draw}%",
                 d => view.SetInt("DrawDistance", Next(distances, draw, d))));
             rows.Add(new("FOG DISTANCE", fog == 0 ? "OFF" : $"{fog}%",

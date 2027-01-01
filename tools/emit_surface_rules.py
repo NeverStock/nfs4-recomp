@@ -29,6 +29,26 @@ def emit_pause(source):
     return body.replace("};", "}")
 
 
+def emit_timing(source):
+    """Translate declarations only. Timing expressions come from the same header."""
+    text = source.split("namespace nfs4::graphics {", 1)[1].rsplit("}", 1)[0]
+    # C++ deduces the two scalar instantiations. Use ordinary overloads
+    # instead of generic numeric dispatch on the managed frame path.
+    text = re.sub(r"    template<class Real>\n(    static Real .*?\n    })",
+                  lambda fn: "\n".join(fn[1].replace("Real", t) for t in ("float", "double")),
+                  text, flags=re.S)
+    text = text.replace("std::int64_t", "long").replace("::", ".")
+    for name in ("min", "max", "clamp"):
+        text = text.replace(f"std.{name}(", f"System.Math.{name.capitalize()}(")
+    text = text.replace("double& debt", "ref double debt").replace("float* weights", "float[] weights")
+    text = re.sub(r"(\d)\.f\b", r"\1.0f", text)
+    text = re.sub(r"^struct (\w+) \{", r"internal struct \1 {\n    public \1() {}", text, flags=re.M)
+    text = text.replace("static constexpr ", "const ")
+    text = re.sub(r"^    ((?:static |const )?(?:void|bool|int|long|float|double) )",
+                  r"    internal \1", text, flags=re.M)
+    return text.replace("};", "}")
+
+
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
     target = Path(sys.argv[1])
@@ -40,6 +60,8 @@ if __name__ == "__main__":
     text += f"namespace {namespace};\n\n"
     text += "\n".join(emit((root / "shared/graphics" / filename).read_text(encoding="utf-8"))
                        for filename in headers)
-    if not runtime:
+    if runtime:
+        text += emit_timing((root / "shared/graphics/frame_timing.hpp").read_text(encoding="utf-8"))
+    else:
         text += emit_pause((root / "shared/graphics/pause_input.hpp").read_text(encoding="utf-8"))
     target.write_text(text, encoding="utf-8")

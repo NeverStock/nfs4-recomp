@@ -20,6 +20,44 @@ foreach (int space in new[] {6,9,3})
         if (index >= 0) glyphs[index / 8] |= (byte)(1 << (index % 8));
     }
 
+static Vector4 Sample(byte[] pixels, int pitch, int inner, int sx, int sy, int col, int row, int w, int h)
+{
+    // Duplicate the edge texel in the gutter so crops never sample a neighbour.
+    int i = Math.Clamp(col - 2, 0, w - 5), j = Math.Clamp(row - 2, 0, h - 5);
+    int width = w - 4, height = h - 4;
+    Vector4 sum = default;
+    for (int v = j * inner / height; v * height < (j + 1) * inner; v++)
+    for (int u = i * inner / width; u * width < (i + 1) * inner; u++)
+    {
+        int dx = Math.Min((u+1)*width,(i+1)*inner) - Math.Max(u*width,i*inner);
+        int dy = Math.Min((v+1)*height,(j+1)*inner) - Math.Max(v*height,j*inner);
+        int a = 4 * ((sy+v)*pitch + sx+u);
+        sum += new Vector4(pixels[a],pixels[a+1],pixels[a+2],pixels[a+3]) * (dx*dy);
+    }
+    return sum;
+}
+
+// Store coverage only. Switch applies the tint after filtering the mask.
+void SwitchFont(GlyphAtlas source)
+{
+    const int cell = 76;
+    int width = source.Columns * cell, height = source.Rows * cell;
+    int pitch = source.Columns * source.CellSize, inner = source.CellSize - 4;
+    var pixels = source.Rasterize();
+    byte[] mask = new byte[width * height];
+    for (int y = 0; y < height; y++)
+    for (int x = 0; x < width; x++)
+    {
+        int sx = x / cell * source.CellSize + 2;
+        int sy = y / cell * source.CellSize + 2;
+        var sum = Sample(pixels, pitch, inner, sx, sy, x % cell, y % cell, cell, cell);
+        mask[y * width + x] = (byte)Math.Clamp((int)(sum.W / (inner * inner) + .5f), 0, 255);
+    }
+    using var file = File.Create(Path.Combine(args[0], "switch", "font.a8.z"));
+    using var stream = new ZLibStream(file, CompressionLevel.SmallestSize);
+    stream.Write(mask);
+}
+
 void Pack(int x, int y, int w, int h, int columns, params GlyphAtlas[] sources)
 {
     int count = sources.Sum(s => s.Columns * s.Rows);
@@ -41,18 +79,7 @@ void Pack(int x, int y, int w, int h, int columns, params GlyphAtlas[] sources)
                 int dst = (top + row) * Size + left + col;
                 if (left + col >= Size || occupied[dst]) throw new InvalidDataException("Overlapping UI cells");
                 occupied[dst] = true;
-                // Duplicate the edge texel in the gutter so crops never sample a neighbour.
-                int i = Math.Clamp(col - 2, 0, w - 5), j = Math.Clamp(row - 2, 0, h - 5);
-                int width = w - 4, height = h - 4;
-                Vector4 sum = default;
-                for (int v = j * inner / height; v * height < (j + 1) * inner; v++)
-                for (int u = i * inner / width; u * width < (i + 1) * inner; u++)
-                {
-                    int dx = Math.Min((u+1)*width,(i+1)*inner) - Math.Max(u*width,i*inner);
-                    int dy = Math.Min((v+1)*height,(j+1)*inner) - Math.Max(v*height,j*inner);
-                    int a = 4 * ((sy+v)*pitch + sx+u);
-                    sum += new Vector4(pixels[a],pixels[a+1],pixels[a+2],pixels[a+3]) * (dx*dy);
-                }
+                var sum = Sample(pixels, pitch, inner, sx, sy, col, row, w, h);
                 // Desktop sheets contain premultiplied color. GXM and GLES use straight alpha.
                 if (sum.W <= 0) continue;
                 int d = dst * 4;
@@ -79,7 +106,10 @@ void Pack(int x, int y, int w, int h, int columns, params GlyphAtlas[] sources)
         }
     }
 }
+SwitchFont(MenuFont.Atlas);
+layout.AddRange(["#ifdef __SWITCH__", "    {0,0,font_cell,font_cell,font_columns,font_columns*font_rows},", "#else"]);
 Pack(0,352,32,32,32, MenuFont.Atlas);
+layout.Add("#endif");
 Pack(0,736,34,48,30, MenuArt.Atlas);
 Pack(0,784,50,56,20, HudArt.Atlas);
 Pack(768,0,192,192,1, HudDial.Atlas);

@@ -123,7 +123,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cxx', default='c++')
     args = parser.parse_args()
-    code = PRELUDE.replace('@TINT@', section('renderer_gxm.cpp', 'struct TintStream', 'static void begin_terrain'))
+    code = PRELUDE.replace('@TINT@', section('renderer_gxm.cpp', 'struct TintStream', 'static inline unsigned culled='))
     code = code.replace('@SURFACE@', section('race_scene_render.hpp', 'static void fill_surface', 'static bool draw_reflection'))
     code = code.replace('@SAMPLE@', section('boot_video.cpp', 'unsigned columns[5]', 'if(motion_capture_enabled())'))
     with tempfile.TemporaryDirectory(prefix='gxm-streams-') as tmp:

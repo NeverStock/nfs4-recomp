@@ -51,7 +51,13 @@ private:
     void warm_shared_bank();
     unsigned deferred_polls=0;
 #endif
-    DiscCache<block_sectors,sector_size,8>* ahead=nullptr;
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    // Interleaved engine banks and music compete for the rolling window.
+    using StreamCache=DiscCache<block_sectors,sector_size,16>;
+#else
+    using StreamCache=DiscCache<block_sectors,sector_size,8>;
+#endif
+    StreamCache* ahead=nullptr;
 #if defined(NFS4_DIRECT_DRAWS) && (defined(NFS4_INDEPENDENT_SIM) || defined(__SWITCH__))
     using MenuCache=DiscCache<block_sectors,sector_size,128>;
     MenuCache* menu=nullptr;

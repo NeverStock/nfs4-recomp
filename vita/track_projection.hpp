@@ -405,6 +405,8 @@ unsigned skid_prefix(Cpu& c,Memory& m,RoadTransform pose){
     PreviewTransform live;
     bool have_transform=false;
     SkidPair local[32];
+    TyreProjection projections[32];
+    u32 deferred=0;
     const SkidPair* pairs[32];
     u32 valid=0;
     auto prepare=[&](unsigned i){
@@ -422,9 +424,8 @@ unsigned skid_prefix(Cpu& c,Memory& m,RoadTransform pose){
                 live.h=H;live.ox=OFX;live.oy=OFY;live.key=pose.matrix;
                 have_transform=true;
             }
-            int16_t a[3],b[3];
-            std::memcpy(a,bytes,6);std::memcpy(b,bytes+8,6);
-            local[i]=skid_pair(calculate_preview(live,a),calculate_preview(live,b));
+            projections[i].classify(live,bytes,local[i]);
+            deferred|=1u<<i;
             pairs[i]=local+i;
         }
         valid|=1u<<i;
@@ -456,10 +457,17 @@ unsigned skid_prefix(Cpu& c,Memory& m,RoadTransform pose){
         if(visible||!drew)tail=k;
     }
     if(!tail)return 0;
+    auto vertices=[&](unsigned i){
+        if(deferred&(1u<<i)){
+            projections[i].emit(live,source+28*i,local[i]);
+            deferred&=~(1u<<i);
+        }
+        return pairs[i]->vertices;
+    };
     for(unsigned k=0;k<tail;++k){
         const auto& item=items[k];
         if(item.raw>=0){
-            direct::TyreSegment segment{pairs[index+k]->vertices,pairs[item.dest]->vertices};
+            direct::TyreSegment segment{vertices(index+k),vertices(item.dest)};
             direct::prepared_tyre(m,c.T1+28*k,c.S3,item.raw,segment);
         }
     }

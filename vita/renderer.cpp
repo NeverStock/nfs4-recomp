@@ -16,6 +16,8 @@
 #endif
 #ifdef __SWITCH__
 #include <switch.h>
+#include "../switch/effect_page.hpp"
+#include <string>
 #include <malloc.h>
 #include "../shared/graphics/display_options.hpp"
 #include "portable_atlas.hpp"
@@ -63,6 +65,7 @@ struct Target {
     unsigned stamp=0,scene=0;
     GLuint color=0,fbo=0,depth=0;
     bool valid=false,wide=false,changed=false;
+    bool aa_resolved=false;
     // View is in game coordinates. A camera can rasterize into a smaller
     // surface while both display pages and the HUD stay at native size.
     int pixel_w=width,pixel_h=height;
@@ -115,22 +118,24 @@ GLuint program(const char *vs,const char *fs,bool prim=false,bool optional=false
     }
     return p;
 }
-GLuint texture(unsigned unit,int w,int h,bool smooth=false){
+GLuint texture(unsigned unit,int w,int h,bool smooth=false,GLenum format=GL_RGBA,const void* pixels=nullptr){
     GLuint tex;glGenTextures(1,&tex);glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,tex);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,smooth?GL_LINEAR:GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,smooth?GL_LINEAR:GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);return tex;
+    glTexImage2D(GL_TEXTURE_2D,0,format,w,h,0,format,GL_UNSIGNED_BYTE,pixels);return tex;
 }
 void bind(unsigned unit,GLuint tex){glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,tex);}
+u32 expand_word(u16 v){
+    auto expand=[](u32 n){return (n<<3)|(n>>2);};
+    return expand(v&31)|(expand((v>>5)&31)<<8)|(expand((v>>10)&31)<<16)|(v&0x8000?0xff000000u:0u);
+}
 void upload(){
     if(!dirty.w)return;
     static std::vector<u32> pixels;
     pixels.resize(dirty.w*dirty.h);
     for(int y=0;y<dirty.h;++y)for(int x=0;x<dirty.w;++x){
-        u16 v=vram[y+dirty.y][x+dirty.x];
-        auto expand=[](u32 n){return (n<<3)|(n>>2);};
-        pixels[y*dirty.w+x]=expand(v&31)|(expand((v>>5)&31)<<8)|(expand((v>>10)&31)<<16)|(v&0x8000?0xff000000u:0u);
+        pixels[y*dirty.w+x]=expand_word(vram[y+dirty.y][x+dirty.x]);
     }
     bind(0,vram_tex);glTexSubImage2D(GL_TEXTURE_2D,0,dirty.x,dirty.y,dirty.w,dirty.h,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());dirty={};
 }
@@ -140,6 +145,7 @@ void upload(){
 // 720p blend scratch texture while the full race is still resident.
 static GLuint pause_image=0;
 static unsigned pause_scene=0;
+static bool pause_aa_resolved=false;
 static void end_pause_copy(){
     if(!pause_scene)return;
     if(pause_image!=destination)glDeleteTextures(1,&pause_image);
@@ -637,6 +643,36 @@ std::vector<RaceEffect> race_effects;
 #ifdef NFS4_HOST_NATIVE_SCENE
 #ifdef __SWITCH__
 static u32 env_begin=0,env_end=0;
+static bool race_prepared=false,first_race_view=false;
+static bool first_camera_submitted=false;
+static Target* opening_page=nullptr;
+static SceneTimes::Clock::time_point first_view_start,first_page_ready;
+static s32 prior_priority;
+static bool raised_priority=false;
+static s32 prior_core;
+static u64 prior_mask;
+static bool moved_render_thread=false;
+static void isolate_render_thread(){
+    // Keep the race thread off the startup core used by the background
+    // writer. Leave a third core available to the audio worker.
+    u64 allowed=0;
+    if(svcGetCurrentProcessorNumber()!=0||
+       R_FAILED(svcGetInfo(&allowed,InfoType_CoreMask,CUR_PROCESS_HANDLE,0))||
+       (allowed&7)!=7||
+       R_FAILED(svcGetThreadCoreMask(&prior_core,&prior_mask,CUR_THREAD_HANDLE)))return;
+    moved_render_thread=R_SUCCEEDED(svcSetThreadCoreMask(CUR_THREAD_HANDLE,1,2));
+    // Keep the presentation path ahead of background application work.
+    // Never demote a higher priority or outrank the audio mixer (0x25).
+    constexpr s32 race_priority=0x28;
+    if(moved_render_thread&&
+       R_SUCCEEDED(svcGetThreadPriority(&prior_priority,CUR_THREAD_HANDLE))&&
+       prior_priority>race_priority)
+        raised_priority=R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE,race_priority));
+    log_line("Switch race thread core %d priority %d -> %d",svcGetCurrentProcessorNumber(),
+             prior_priority,raised_priority?race_priority:prior_priority);
+}
+// Include the last partial 5 s window in the end-of-run validation.
+static unsigned race_swaps=0,sequence_errors=0,previous_view=0;
 void switch_loaded_maps(u32 first,u32 end){
     env_begin=first;env_end=end;
 }
@@ -647,9 +683,24 @@ void switch_prepare_maps(Memory& m){
     env_begin=env_end=0;
     if(game_cpu){
         race_renderer.prepare_grid(m,game_cpu->GP);
-        // Submit the atlas uploads while the sound banks are still loading.
-        // Otherwise the first race swap also drains the entire starting grid.
-        glFlush();
+        // The results transition also prepares maps, while the last
+        // driving view is still waiting to be presented.
+        const bool loading=!race_prepared;
+        if(loading){
+            GlSceneBackend::stream().prepare();
+            batch.vertices.reserve(4096);
+            race_prepared=first_race_view=true;
+            first_camera_submitted=false;
+            opening_page=nullptr;
+            first_view_start=first_page_ready={};
+            isolate_render_thread();
+            race_swaps=sequence_errors=0;
+            previous_view=scene_number;
+        }
+        // Drain grid uploads once, before timing the opening camera. The
+        // results transition may still have a live race view in flight.
+        if(loading)glFinish();
+        else glFlush();
         const auto heap=mallinfo();
         log_line("Switch grid heap %u KiB used, %u KiB free in arena, %u atlas textures",
                  unsigned(heap.uordblks>>10),unsigned(heap.fordblks>>10),unsigned(atlas_filters.images.size()));
@@ -658,6 +709,18 @@ void switch_prepare_maps(Memory& m){
 #endif
 void release_race_scene(){
 #ifdef __SWITCH__
+    if(raised_priority){
+        if(R_FAILED(svcSetThreadPriority(CUR_THREAD_HANDLE,prior_priority)))
+            log_line("Switch race thread priority restore failed");
+        raised_priority=false;
+    }
+    if(moved_render_thread){
+        if(R_FAILED(svcSetThreadCoreMask(CUR_THREAD_HANDLE,prior_core,prior_mask)))
+            log_line("Switch race thread affinity restore failed");
+        moved_render_thread=false;
+    }
+    opening_page=nullptr;
+    race_prepared=first_race_view=false;
     race_scale.release();
     end_pause_copy();
     const bool loaded=race_renderer.loaded();
@@ -719,9 +782,13 @@ void draw_race_scene(int,Memory& m,const RaceSceneFrame& frame){
     const auto submit_start=SceneTimes::Clock::now();
     atlas_filters.apply();
     GlSceneBackend::stream().submit();
+    // Start the 3D pass while the CPU prepares the overlay. This is a
+    // submission only. The camera, effects and HUD still share one flip.
+    if(Display_RaceActive&&!pause_scene)glFlush();
     scene_times.prepare+=SceneTimes::ms(scene_start,submit_start);
     scene_times.submit+=SceneTimes::ms(submit_start,SceneTimes::Clock::now());
     ++scene_times.views;
+    if(first_race_view)first_camera_submitted=true;
 #endif
     glBindBuffer(GL_ARRAY_BUFFER,0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);
@@ -901,7 +968,10 @@ bool graphics_pause_copy(int x,int y,int w,int h,int dx,int dy){
         bind(0,pause_image);
         glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,width,height);
         if(const auto error=glGetError())unavailable("Switch pause capture",error);
+        // Later copies read the frozen image, not the page named by
+        // MoveImage. Its scene can trail the currently submitted camera.
         pause_scene=src->scene;
+        pause_aa_resolved=src->aa_resolved;
         log_line("Switch pause captured scene %u",pause_scene);
     }
     allocate(*dst);
@@ -912,6 +982,7 @@ bool graphics_pause_copy(int x,int y,int w,int h,int dx,int dy){
     blit(pause_image,{0,0,width,height},width,height,false);
     dst->valid=dst->wide=dst->changed=true;
     dst->scene=pause_scene;
+    dst->aa_resolved=pause_aa_resolved;
     return true;
 }
 #endif
@@ -944,6 +1015,12 @@ unsigned graphics_scene_number(){
 void graphics_begin_scene(){
     flush_batch();
 #ifdef __SWITCH__
+    if(first_race_view){
+        if(first_view_start==SceneTimes::Clock::time_point{})
+            first_view_start=SceneTimes::Clock::now();
+        else if(!first_camera_submitted)
+            first_race_view=false; // Don't block a non-3D transition indefinitely.
+    }
     race_scale.finish();
     race_scale.prepare();
     race_scale.awaiting_camera=race_scale.mode!=0;
@@ -967,9 +1044,14 @@ void graphics_vram_fill(int x,int y,int w,int h,u16){graphics_vram_change(x,y,w,
 void graphics_vram_change(int x,int y,int w,int h){
     if(!active||w<=0||h<=0)return;
     if(x<0 || y<0 || x+w>1024 || y+h>512){x=y=0;w=1024;h=512;}
+#ifdef __SWITCH__
+    frontend::changing=true;
+#endif
     flush_batch();
     Rect change{x,y,w,h};
 #ifdef __SWITCH__
+    frontend::changing=false;
+    frontend::invalidate(x,y,w,h);
     if(race_scale.page&&overlaps(change,race_scale.page->view))race_scale.finish();
 #endif
     invalidate_page_regions(x,y,w,h);
@@ -997,6 +1079,9 @@ bool graphics_draw(const Vertex *points,int count,const Style& s,u32 command,boo
     if(!batch.vertices.empty()&&batch.style.ui_atlas!=s.ui_atlas)flush_batch();
     if(rt->wide!=bool(Display_RaceActive))rt->valid=false;
     if(race_scale.mode)rt=race_scale.select(rt,Display_RaceActive&&!pause_scene&&!hud);
+    if(!pause_scene&&(!rt->valid||rt->scene!=scene_number))rt->aa_resolved=false;
+    if(hud&&Display_RaceActive&&!pause_scene&&rt->valid&&rt->scene==scene_number)
+        race_scale.before_hud(*rt);
     const int width=rt->pixel_w,height=rt->pixel_h;
 #else
     const bool hud=drawing_hud();
@@ -1220,7 +1305,22 @@ void graphics_finish_camera_draws(){
         race_scale.finish();
         race_scale.awaiting_camera=false;
         glFlush();
-        scene_times.flush+=SceneTimes::ms(start,SceneTimes::Clock::now());
+        const auto end=SceneTimes::Clock::now();
+        scene_times.flush+=SceneTimes::ms(start,end);
+        // The first PutDispEnv still points at the loading page. The
+        // opening camera is complete here, including its HUD. Submit it
+        // before running the next simulation step, then let PutDispEnv
+        // catch up without queuing the old page or a second copy.
+        if(first_race_view&&first_camera_submitted&&Display_RaceActive&&!rgb24&&
+           race_target&&race_target->scene==scene_number&&race_target->valid&&
+           race_target->wide&&race_target->changed){
+            first_page_ready=end;
+            const auto saved=display;
+            display=race_target->view;
+            graphics_present();
+            display=saved;
+            if(!first_race_view)opening_page=race_target;
+        }
     }
 }
 #endif
@@ -1243,18 +1343,42 @@ bool graphics_present(u32 *capture){
 #ifdef __SWITCH__
     // VSync and PutDispEnv can both request the same race surface. Only
     // suppress a repeated page with no intervening writes, including HUD.
+    // On entry PutDispEnv points at the old loading page, before the
+    // first camera has even run. Keep the last complete image on screen
+    // instead of queuing a second fullscreen copy of it ahead of the race.
+    // A fade can tag the old page with the new scene number and wide
+    // flag. Only the camera submission confirms there is a 3D view.
+    if(first_race_view&&Display_RaceActive&&!rgb24&&!capture&&
+       !first_camera_submitted)return true;
+    if(opening_page&&Display_RaceActive&&!rgb24&&!capture){
+        if(rt!=opening_page&&scene_number-previous_view<=1&&
+           (!rt||!rt->wide||rt->scene!=previous_view+1))return true;
+        opening_page=nullptr;
+    }
     if(Display_RaceActive&&rt&&rt==shown&&!rt->changed&&!capture)return true;
+    // The first command on the window can sleep until the next refresh.
+    // Retire the offscreen page before entering that wait if at least a quarter of
+    // a refresh remains. Never drain an opening, late or incomplete page.
+    if(Display_RaceActive&&rt&&rt->wide&&rt->changed&&!pause_scene&&!capture&&
+       !first_race_view&&stats.mode==FrameStats::Race&&stats.epoch==switch_display_epoch()&&
+       SceneTimes::ms(stats.last,SceneTimes::Clock::now())<750.0/60)
+        glFinish();
     const auto resolve_start=SceneTimes::Clock::now();
 #endif
     glBindFramebuffer(GL_FRAMEBUFFER,0);glDisable(GL_DEPTH_TEST);glDisable(GL_SCISSOR_TEST);
-    glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
 #ifdef __SWITCH__
     const int wide=nfs4::graphics::display.use_full_width(rt&&rt->wide,rgb24)?width:(height*4+1)/3;
+    // A full-width opaque race copy replaces every pixel. Keep the clear
+    // for borders, movies, captures and the front end.
+    if(!Display_RaceActive||!rt||!rt->wide||wide!=width||capture||pause_scene){
+        glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+    }
 #else
+    glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
     const int wide=rt&&rt->wide?width:(height*4+1)/3;
 #endif
     glViewport((width-wide)/2,0,wide,height);
-    if(rt)blit(rt->color,{0,0,width,height},width,height,true,false,rt->wide);
+    if(rt)blit(rt->color,{0,0,width,height},width,height,true,false,rt->wide&&!rt->aa_resolved);
     else blit(vram_tex,display,1024,512,true,rgb24);
     if(capture){
         glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,capture);
@@ -1266,6 +1390,20 @@ bool graphics_present(u32 *capture){
     check_egl(eglSwapBuffers(device,surface),"eglSwapBuffers");
 #if defined(__SWITCH__)
     const auto after_swap=std::chrono::steady_clock::now();
+    if(first_race_view&&first_camera_submitted&&Display_RaceActive&&rt&&rt->wide&&rt->scene){
+        first_race_view=false;
+        if(first_page_ready!=SceneTimes::Clock::time_point{})
+            log_line("Switch first page ready %.2f to resolve %.2f waits %.2f ms",
+                     SceneTimes::ms(first_view_start,first_page_ready),
+                     SceneTimes::ms(first_page_ready,resolve_start),display_wait_ms);
+        log_line("Switch first frame setup %.2f submit %.2f flush %.2f resolve %.2f swap %.2f ms",
+                 scene_times.prepare,scene_times.submit,scene_times.flush,
+                 SceneTimes::ms(resolve_start,before_swap),SceneTimes::ms(before_swap,after_swap));
+        log_line("Switch first race view %u begin through swap %.2f ms",rt->scene,
+                 SceneTimes::ms(first_view_start,after_swap));
+    }
+    if(race_swaps==1&&Display_RaceActive)
+        log_line("Switch second race view gap %.2f ms",SceneTimes::ms(stats.last,after_swap));
     if(Display_RaceActive&&rt&&rt->scene%120==0&&scene_times.effects>=100)
         log_line("Switch effects scene %u primitives %u runs %u prepare %.2f ms",rt->scene,scene_times.effects,scene_times.runs,scene_times.effect_ms);
     if(Display_RaceActive&&stats.mode==FrameStats::Race&&stats.epoch==switch_display_epoch()){
@@ -1296,11 +1434,16 @@ bool graphics_present(u32 *capture){
     }
     stats.present(rgb24?FrameStats::Movie:Display_RaceActive?FrameStats::Race:
                   model_drawn?FrameStats::Preview:FrameStats::Menu,
-                  switch_display_epoch(),before_swap,after_swap,display_wait_ms,rt?rt->scene:0);
+                  switch_display_epoch(),before_swap,after_swap,display_wait_ms,rt?rt->scene:0,resolve_start);
     display_wait_ms=0;
     model_drawn=false;
     shown=rt;
     if(rt)rt->changed=false;
+    if(Display_RaceActive){
+        ++race_swaps;
+        if(!rt||!rt->wide||rt->scene!=previous_view+1)++sequence_errors;
+        if(rt)previous_view=rt->scene;
+    }
 #endif
     if(Display_RaceActive){
         ++presents;
@@ -1310,12 +1453,23 @@ bool graphics_present(u32 *capture){
         double sec=duration<double>(now-start).count();
         if(sec>=5){
             log_line("Race %.2fs: %u presents, %u scene starts, %u distinct native scenes, %u GPU / %u guest primitives",sec,presents,scene_updates,displayed_scenes,scene_draws,guest_draws);
+#ifdef __SWITCH__
+            if(frontend::cached_triangles){
+                log_line("Expanded effect triangles %u uploads %u",frontend::cached_triangles,frontend::decoded);
+                frontend::cached_triangles=frontend::decoded=0;
+            }
+#endif
             start=now;presents=scene_updates=scene_draws=guest_draws=displayed_scenes=0;
         }
     }
     return true;
 }
 #ifdef __SWITCH__
-void switch_report_frames(){stats.finish();}
+void switch_report_frames(){
+    stats.finish();
+    if(race_swaps)
+        log_line("Switch race swaps %u last view %u sequence errors %u",
+                 race_swaps,previous_view,sequence_errors);
+}
 #endif
 }

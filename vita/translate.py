@@ -15,6 +15,8 @@ def presentation_hooks(name,body):
             'void motion_camera(Memory&,u32,u32); motion_camera(m,c.S1,c.S3);'),
         'Render_StartRenderingWorldView__Fi': ('nfs4_Camera_SetCamera__FP13DRender_tView(c, m);',
             'void motion_vehicles(Memory&); motion_vehicles(m);'),
+        'func_800B0868': ('nfs4_Newton_CalcRealShadowCoordinates__FP8Car_tObji(c, m);',
+            'void motion_shadow(Memory&,u32); motion_shadow(m,c.S5);'),
         'Render_RenderPlayerView__Fii': ('nfs4_func_800B3F80(c, m);',
             'void motion_restore(); motion_restore();'),
         'Sim_ProcessPause__Fv': ('nfs4_MPause_Logic__Fv(c, m);',
@@ -1222,6 +1224,14 @@ def translate(output,projected=False,direct=False,vehicle_jobs=False,independent
             if direct and module=='nfs4':
                 body=music_queue(name,body)
                 body=presentation_hooks(name,body)
+                if name=='TrsProj_TransformProjectVertex__FP10matrixtdefP8coorddefiT1P12Draw_tVertex':
+                    # Keep the original stores, flags and scratch coordinates.
+                    # Only the four car-shadow vertices need the pre-shift values.
+                    edge='        nfs4_transform(c, m);'
+                    if body.count(edge)!=1 or body.count('>> 10)')!=3:
+                        raise ValueError('Shadow corner transform changed')
+                    body=body.replace(edge,edge+'''
+        if(c.S5==4u && c.S2-0x80117ba0u<32u)direct::ShadowCorner(c,m);''')
                 if name=='LoadShapesAndMakePmx_EnvMap__FPcP12Draw_tPixMapii':
                     edge='        L800BA4D0: ;'
                     if body.count(edge)!=1:raise ValueError('Environment map loader changed')

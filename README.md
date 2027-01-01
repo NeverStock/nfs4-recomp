@@ -52,12 +52,12 @@ Open **Game Options → Display → Race Graphics**. Use Left and Right to chang
 
 | Platform | Anti-aliasing options |
 | --- | --- |
-| Windows | Off, FXAA Fast, FXAA, FXAA High |
+| Windows and Linux | Off, FXAA Fast, FXAA, FXAA High |
 | macOS | Off, FXAA, FXAA High |
 | Nintendo Switch | Off, FXAA Fast, FXAA |
 | PS Vita | Off, SSAA 2X |
 
-Anti-aliasing starts **Off**. Vita's **SSAA 2X** renders at twice the output width before downsampling.
+Anti-aliasing starts **Off**. With the Modern interface and HD filtering, FXAA smooths the race scene before the game draws the HUD. The timer, speedometer and pause menu retain their original edges. Vita's **SSAA 2X** renders at twice the output width before downsampling.
 
 - **Draw Distance** controls detailed roads, markings, trees and other static objects. Choose 75%, 100% (default), 125%, 150%, 200%, 300%, 400% or Unlimited. The original full-detail road distance is 100%. Large objects and track sections appear as soon as their bounds touch the selected radius. Unlimited removes the distance cutoff. In every mode the renderer follows bends and keeps crossings marked as visible in the track data. Cars, animations and effects remain capped at 200%.
 - **Fog Distance** controls daytime haze. Choose 75%, 100% (default), 125%, 150%, 200% or Off. Use 200% or Off to see farther. Nighttime headlights still work.

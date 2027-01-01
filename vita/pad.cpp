@@ -39,6 +39,9 @@ void reset_rumble(){
 }
 
 static int test_track=-1;
+// Single Race allows seven AI drivers. Traffic slots are not racers.
+static constexpr unsigned max_test_rivals=7;
+static int test_rivals=-1;
 #ifdef __vita__
 static char test_lan[17]{};
 #endif
@@ -331,7 +334,6 @@ static bool select_test_track(Disc& disc,int slot){
     return true;
 }
 #ifdef __SWITCH__
-static unsigned test_rivals=0;
 // Accept only the documented keys, once each, with a mandatory disc slot.
 // Do not commit any run options until the complete file has been consumed.
 static void switch_race_test(Disc& disc){
@@ -360,10 +362,10 @@ static void switch_race_test(Disc& disc){
                 value=value*10+(c-'0');
             }
             if(key=="track"&&track<0&&value<=15)track=value;
-            else if(key=="rivals"&&rivals<0&&value<=3)rivals=value;
+            else if(key=="rivals"&&rivals<0&&value<=int(max_test_rivals))rivals=value;
             else if(key=="night"&&night<0&&value<=1)night=value;
             else if(key=="weather"&&weather<0&&value<=1)weather=value;
-            else if(key=="look_test"&&look<0&&value<=1)look=value;
+            else if(key=="look_test"&&look<0&&value<=4)look=value;
             else return false;
         }
         return track>=0;
@@ -377,14 +379,17 @@ static void switch_race_test(Disc& disc){
         log_line("Cannot consume race-test.cfg, continuing in manual mode");
         return;
     }
-    test_rivals=unsigned(std::max(0,rivals));
+    test_rivals=std::max(0,rivals);
     test_night=std::max(0,night);
     test_weather=std::max(0,weather);
-    look_test::enabled=look==1;
+    look_test::enabled=look>0;
+    look_test::live=look==2||look==3;
+    look_test::quick=look==4;
+    look_test::parked=look==3;
     test_laps=1;
     full_race=true;
     log_line("Switch automatic race track %d rivals %u night %d weather %d laps %u, isolated cards",
-             test_track,test_rivals,test_night,test_weather,test_laps);
+             test_track,unsigned(test_rivals),test_night,test_weather,test_laps);
 }
 #endif
 bool check_trace_track(Disc& disc){
@@ -452,7 +457,12 @@ bool race_test_enabled(){
                 if(std::sscanf(option,"resident_indices=%u",&value)==1)resident_indices=value==1;
                 if(std::sscanf(option,"weather=%u",&value)==1&&value<=1)test_weather=int(value);
                 if(std::sscanf(option,"night=%u",&value)==1&&value<=1)test_night=int(value);
-                if(std::sscanf(option,"look_test=%u",&value)==1)look_test::enabled=value==1;
+                if(std::sscanf(option,"rivals=%u",&value)==1&&value<=max_test_rivals)test_rivals=int(value);
+                if(std::sscanf(option,"look_test=%u",&value)==1){
+                    look_test::enabled=value==1||value==3||value==4;
+                    look_test::quick=value==4;
+                    look_test::parked=value==3;
+                }
                 if(std::sscanf(option,"mirror=%u",&value)==1&&value<=1)test_mirror=int(value);
 #ifdef NFS4_DIRECT_DRAWS
                 if(std::sscanf(option,"frontend=%u",&value)==1&&value<=5)front_profile::mode=value;
@@ -592,7 +602,8 @@ void impact_test_upgrades(Memory& m,u32 stream){
 }
 void configure_full_race(Memory& m){
     if(!race_test_enabled()||!full_race_test())return;
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
+    if(test_rivals>=0){
     // Use the loaded player model for every grid slot. The regular game AI
     // takes over the other cars. Only the player's controls are scripted.
     constexpr u32 first=race_setup+0x3d4;
@@ -601,13 +612,19 @@ void configure_full_race(Memory& m){
     m.WriteU32(race_setup+0x3cc,test_rivals);
     m.WriteU32(race_setup+0x3c4,test_rivals+1);
     m.WriteU32(first+0x54,test_rivals+1);
-    for(unsigned i=1;i<=test_rivals;++i){
+    for(unsigned i=1;i<=unsigned(test_rivals);++i){
         const u32 dest=first+i*0xb4;
         for(unsigned j=0;j<0xb4;j+=4)m.WriteU32(dest+j,m.ReadU32(first+j));
         m.WriteU32(dest+4,2);
         m.WriteU32(dest+0x54,i);
     }
-    log_line("Switch test grid %u cars, player model %u field %u",test_rivals+1,m.ReadU32(first),vblank_count());
+#ifdef __SWITCH__
+    constexpr auto platform="Switch";
+#else
+    constexpr auto platform="Vita";
+#endif
+    log_line("%s test grid %u cars, player model %u field %u",platform,unsigned(test_rivals+1),m.ReadU32(first),vblank_count());
+    }
 #endif
     // Mode 6 exposes Forfeit Race in place of Quit Race. Test cards are
     // selected before automatic loading, independently of the input script.
@@ -695,6 +712,12 @@ void full_race_driver(Memory& m,u32 car){
     int target=std::max(7,cruise-int(std::min(std::abs(angle)*24.,18.)));
     static int previous=-1;
     static unsigned last_move=0,reverse_until=0,recover_until=0,attempts=0;
+    if(look_test::enabled&&look_test::parked&&frame<=look_test::stationaryEnd){
+        last_move=frame;
+        m.WriteU8(car+0x43c,0);m.WriteU8(car+0x43d,0);
+        m.WriteU32(car+0x44c,0);
+        return;
+    }
     if(slice!=previous||speed>5){previous=slice;last_move=frame;}
     if(frame>750&&frame>=recover_until&&frame>last_move+125){
         ++attempts;
@@ -785,6 +808,20 @@ void full_race_frame(Memory& m){
     static u32 previous_lap=~0u,previous_scene=0;
     if(scene==previous_scene)return;
     previous_scene=scene;
+    if(test_rivals>=0&&(scene==120||scene==600||scene==1800)){
+        const u32 count=m.ReadU32(0x8013daec);
+        unsigned others=0,moving=0;
+        for(unsigned i=0;i<count&&i<9;++i){
+            const u32 p=m.ReadU32(0x80110cc4+4*i);
+            if(!p||p==car||!m.mapped_span(p,0x424,false))continue;
+            bool duplicate=false;
+            for(unsigned k=0;k<i;++k)if(m.ReadU32(0x80110cc4+4*k)==p)duplicate=true;
+            if(duplicate)continue;
+            ++others;
+            if(m.ReadU32(p+0x420))++moving;
+        }
+        log_line("Grid check scene %u racers %u opponents %u moving %u",scene,count,others,moving);
+    }
     if(lap!=previous_lap||scene%300==0){
         log_line("Full race progress scene %u lap %u slice %u/%u state %u",scene,lap,
                  unsigned(m.ReadU16(car+8)),m.ReadU32(0x8013dabc),state);
@@ -954,8 +991,8 @@ void refresh_pad(Memory& m) {
             if(Display_RaceActive&&vblank_count()%90<10)pad.buttons&=~(1u<<14);
         }
         else if(Display_RaceActive){
-            if(!finish_scene)pad.buttons&=~(1u<<14);
             const unsigned scene=graphics_scene_number();
+            if(!finish_scene&&(!look_test::parked||scene>look_test::stationaryEnd))pad.buttons&=~(1u<<14);
             if(scene>=210&&scene<225)pad.lx=88;
             if(scene>=235&&scene<250)pad.lx=168;
             // Camera_NextMode ignores input during the opening shot (14).

@@ -2,6 +2,15 @@
 
 This directory contains the C++17 rules used by both race renderers. All headers depend only on the standard library and each other. The Windows renderer exports the existing DLL entry points. The Vita build compiles the same rules into its ARM executable. There is no new runtime dispatch table or intermediate command buffer.
 
+## Frame timing
+
+`frame_timing.hpp` supplies the simulation rate, bounded phase adjustment, interpolation fractions and recovery rules. Switch and Vita compile it directly. Windows and macOS compile its scalar expressions into the managed runtime through `emit_surface_rules.py`. No cross-language call or allocation is needed to choose a display time.
+
+* `FrameSchedule` consumes every published scene in a queue. It keeps an integer remainder and writes up to eight fractions to caller-owned storage. Each composed frame uses one fraction for its camera and transforms. Presentation deadlines stay in the host's clock domain.
+* `FramePhase` consumes tick counts when the display drives sampling and an intervening simulation tick may have no recorded scene. `presentation_clock.hpp` selects and caches the actual pair of ticks once per frame. A sparse vehicle or secondary camera searches its own history for the same instant if either endpoint differs. A camera cut bypasses stale samples. Live right-stick input stays outside the simulation history.
+
+Run `python tools/check_frame_timing.py path/to/RecompOne.Runtime.dll` with .NET 10 and a C++17 compiler on the test host. It checks cadence against absolute tick counts, compares cached and independent history lookups, and compares binary timing traces from the built runtime and native headers. A trace comparison does not measure device performance or swap latency.
+
 ## Ownership
 
 - `scene_view.hpp` owns per-camera data, the projection and the packed visibility record shared with gameplay. The caller first reads the camera, then calls `begin`, copies each live object with `add_object` and finishes collection before submission. World and vehicle translations use different units.

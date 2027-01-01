@@ -26,6 +26,26 @@ static double preview_coordinate(int64_t value){
     return static_cast<double>(high)*1048576.+static_cast<double>(static_cast<u32>(value))/4096.;
 }
 
+static inline int64_t preview_row(const PreviewTransform& pose,const int16_t (&xyz)[3],unsigned i){
+    const auto* r=pose.rotation+3*i;
+    return int64_t(pose.translation[i])*4096+
+           int64_t(r[0])*xyz[0]+int64_t(r[1])*xyz[1]+int64_t(r[2])*xyz[2];
+}
+static inline void project_preview(const PreviewTransform& pose,const int64_t (&accum)[3],ProjectionPreview& point){
+    const double x=preview_coordinate(accum[0]);
+    point.camera_y=preview_coordinate(accum[1]);
+    const double z=preview_coordinate(accum[2]);
+    point.camera={float(x),float(point.camera_y),float(z)};
+    const double w=std::max({1.e-6,z,pose.h*.5});
+    const double ratio=std::min(0x1ffff/65536.,pose.h/w);
+    const auto precise=[&](double value,int offset){
+        return std::clamp(float(offset/65536.+std::clamp(value,-32768.,32767.)*ratio),-1024.f,1023.f);
+    };
+    point.px=precise(x,pose.ox);
+    point.py=precise(point.camera_y,pose.oy);
+    point.w=float(w);
+}
+
 static ProjectionPreview calculate_preview(const PreviewTransform& pose,const int16_t (&xyz)[3]){
     ProjectionPreview point{};
     point.transform=pose.key;
@@ -33,9 +53,7 @@ static ProjectionPreview calculate_preview(const PreviewTransform& pose,const in
     int64_t accum[3];
     for(unsigned i=0;i<3;++i){
         auto& value=accum[i];
-        value=int64_t(pose.translation[i])*4096+
-            int64_t(pose.rotation[3*i])*xyz[0]+
-            int64_t(pose.rotation[3*i+1])*xyz[1]+int64_t(pose.rotation[3*i+2])*xyz[2];
+        value=preview_row(pose,xyz,i);
         if(value>=1LL<<43)point.flags|=1u<<(30-i);
         else if(value<-(1LL<<43))point.flags|=1u<<(27-i);
         const auto channel=static_cast<int>(value>>12);
@@ -63,18 +81,7 @@ static ProjectionPreview calculate_preview(const PreviewTransform& pose,const in
     };
     point.sx=screen(point.ir[1],pose.ox,14);
     point.sy=screen(point.ir[2],pose.oy,13);
-    const double x=preview_coordinate(accum[0]);
-    point.camera_y=preview_coordinate(accum[1]);
-    const double z=preview_coordinate(accum[2]);
-    point.camera={float(x),float(point.camera_y),float(z)};
-    const double w=std::max({1.e-6,z,pose.h*.5});
-    const double ratio=std::min(0x1ffff/65536.,pose.h/w);
-    const auto precise=[&](double value,int offset){
-        return std::clamp(float(offset/65536.+std::clamp(value,-32768.,32767.)*ratio),-1024.f,1023.f);
-    };
-    point.px=precise(x,pose.ox);
-    point.py=precise(point.camera_y,pose.oy);
-    point.w=float(w);
+    project_preview(pose,accum,point);
     return point;
 }
 
@@ -113,18 +120,48 @@ struct SkidPair {
     direct::TyreVertex vertices[2];
     unsigned sides,depth;
 };
-static SkidPair skid_pair(const ProjectionPreview& a,const ProjectionPreview& b){
-    auto vertex=[](const ProjectionPreview& p){
-        // Preserve the exact reciprocal round trip used by ground().
-        const float q=(1.f/p.w)/direct::tyre_scale,z=1.f/q;
-        const float depth=q==1?0.f:1.f/std::max(1.f,z-std::min(16.f,z*.04f));
-        return direct::TyreVertex{p.px,p.py,q,depth};
-    };
-    auto sides=[](const ProjectionPreview& p){
-        return unsigned(p.mac[1]<p.mac[3])|(unsigned(int32_t(0u-u32(p.mac[1]))<p.mac[3])<<1);
-    };
-    return {{vertex(a),vertex(b)},sides(a)|sides(b),unsigned(a.sz+b.sz)};
+static direct::TyreVertex tyre_vertex(const ProjectionPreview& p){
+    // Preserve the exact reciprocal round trip used by ground().
+    const float q=(1.f/p.w)/direct::tyre_scale,z=1.f/q;
+    const float depth=q==1?0.f:1.f/std::max(1.f,z-std::min(16.f,z*.04f));
+    return {p.px,p.py,q,depth};
 }
+static unsigned tyre_sides(int x,int z){
+    return unsigned(x<z)|(unsigned(int32_t(0u-u32(x))<z)<<1);
+}
+static SkidPair skid_pair(const ProjectionPreview& a,const ProjectionPreview& b){
+    return {{tyre_vertex(a),tyre_vertex(b)},tyre_sides(a.mac[1],a.mac[3])|tyre_sides(b.mac[1],b.mac[3]),
+            unsigned(a.sz+b.sz)};
+}
+
+// Only a prefix that the terminal quad overwrites can use this path. Classify
+// both endpoints with the same signed MAC results as the GTE. Defer Y and
+// perspective until a visible link actually needs these vertices.
+struct TyreProjection {
+    int64_t x[2],z[2];
+    void classify(const PreviewTransform& pose,const u8* bytes,SkidPair& pair){
+        pair.sides=pair.depth=0;
+        for(unsigned k=0;k<2;++k){
+            int16_t xyz[3];
+            std::memcpy(xyz,bytes+k*8,6);
+            x[k]=preview_row(pose,xyz,0);
+            z[k]=preview_row(pose,xyz,2);
+            const int depth=int(z[k]>>12);
+            pair.sides|=tyre_sides(int(x[k]>>12),depth);
+            pair.depth+=unsigned(std::clamp(depth,0,65535));
+        }
+    }
+    void emit(const PreviewTransform& pose,const u8* bytes,SkidPair& pair)const{
+        for(unsigned k=0;k<2;++k){
+            int16_t xyz[3];
+            std::memcpy(xyz,bytes+k*8,6);
+            const int64_t accum[]={x[k],preview_row(pose,xyz,1),z[k]};
+            ProjectionPreview point;
+            project_preview(pose,accum,point);
+            pair.vertices[k]=tyre_vertex(point);
+        }
+    }
+};
 struct SkidPreview {
     PreviewTransform transform{};
     int16_t xyz[64][3];

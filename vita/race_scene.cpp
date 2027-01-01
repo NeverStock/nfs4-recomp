@@ -4,6 +4,11 @@
 #endif
 #include "race_scene.hpp"
 #include "vehicle_source.hpp"
+#if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
+#include "grid_detail.hpp"
+#endif
+#include "look_input.hpp"
+#include "look_test.hpp"
 #include "platform.hpp"
 #include "phase.hpp"
 #ifdef NFS4_DIRECT_DRAWS
@@ -50,16 +55,14 @@ void CarMaterials_LoadRaceTexture(Cpu& c,Memory& m){
     nfs4_CarIO_ReadInCarTextureData__FPcP8Car_tObjii(c,m);
     if(compact)m.WriteU16(car+0x8c0,1);
 }
-void select_rival_detail(u32 car,Memory& m){
-    if(!nfs4::graphics::race_options.max_rivals)return;
-    const auto lod=m.ReadU16(car+0x8c2);
-    if(lod>0&&lod<=3&&m.ReadU16(car+0x8bc)<28&&m.ReadU8(car+0x8b2)==0&&
-       !(m.ReadU32(car+0x260)&4))m.WriteU16(car+0x8c2,0);
-}
 namespace {
 RaceSceneFrame frame;
 #ifdef NFS4_DIRECT_DRAWS
 std::array<RaceSceneFrame,64> cameras;
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+// Producer only. While staging, the renderer still owns every cameras[] slot.
+bool staging_camera=false;
+#endif
 #endif
 bool collecting_objects=false;
 std::vector<std::pair<u32,unsigned>> definitions;
@@ -73,6 +76,44 @@ bool fallback(){
 }
 }
 
+#if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
+namespace {
+GridDetail grid;
+void prepare_grid_detail(Memory& m){
+    grid.begin();
+    if(nfs4::graphics::race_options.max_rivals||frame.view!=0)return;
+    const unsigned count=m.ReadU32(0x8013dae8);
+    if(count<5||count>16)return;
+    const auto player=m.ReadU32(0x80110d0c),second=m.ReadU32(0x80110d10);
+    if(!player)return;
+    for(unsigned i=0;i<count;++i){
+        const auto car=m.ReadU32(0x80110ca0+4*i);
+        if(!car||car==player||car==second||!m.mapped_span(car,0x8d0,false)||
+           m.ReadU16(car+0x8bc)>=28||(m.ReadU32(car+0x260)&4))continue;
+        const scene_geometry::Position pos={int32_t(m.ReadU32(car+0xa0)),
+            int32_t(m.ReadU32(car+0xa4)),int32_t(m.ReadU32(car+0xa8))};
+        const auto pivot=scene_geometry::track_transform(frame.camera,pos)[3];
+        grid.observe(i,car,pivot[0],pivot[2]);
+    }
+    grid.finish();
+}
+}
+#endif
+void select_rival_detail(u32 car,Memory& m){
+    if(!nfs4::graphics::race_options.max_rivals){
+#if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
+        if(grid.active()){
+            const auto previous=m.ReadU16(car+0x8c2);
+            const auto selected=grid.detail(car,previous);
+            if(previous!=selected)m.WriteU16(car+0x8c2,u16(selected));
+        }
+#endif
+        return;
+    }
+    const auto lod=m.ReadU16(car+0x8c2);
+    if(lod>0&&lod<=3&&m.ReadU16(car+0x8bc)<28&&m.ReadU8(car+0x8b2)==0&&
+       !(m.ReadU32(car+0x260)&4))m.WriteU16(car+0x8c2,0);
+}
 std::string race_scene_track;
 bool race_scene_enabled=false;
 
@@ -102,11 +143,24 @@ bool prepare_race_scene(Cpu& c,Memory& m){
     // The game relocates the object table on track load, including restarts.
     const u32 table=m.ReadU32(0x8013e7bc);
     if(!track->objects.empty()&&(!table||!m.mapped_span(table,4*track->objects.size(),false)))return fallback();
-    definitions.clear();
-    for(unsigned i=0;i<track->objects.size();++i){
-        if(const u32 definition=m.ReadU32(table+4*i))definitions.emplace_back(definition,i);
+    // Most frames keep the same object table. Check the complete address
+    // list, including empty entries, before reusing its sorted lookup.
+    static std::vector<u32> table_words;
+    const auto bytes=track->objects.size()*sizeof(u32);
+    const auto* entries=bytes?m.mapped_span(table,bytes,false):nullptr;
+    if(!entries||table_words.size()!=track->objects.size()||
+       std::memcmp(entries,table_words.data(),bytes)!=0){
+        table_words.clear();
+        if(entries){
+            table_words.resize(track->objects.size());
+            std::memcpy(table_words.data(),entries,bytes);
+        }
+        definitions.clear();
+        for(unsigned i=0;i<track->objects.size();++i){
+            if(const u32 definition=m.ReadU32(table+4*i))definitions.emplace_back(definition,i);
+        }
+        std::sort(definitions.begin(),definitions.end());
     }
-    std::sort(definitions.begin(),definitions.end());
 
     frame.view_address=view;
     // Mirror reflects the camera horizontally. Capture it with this view.
@@ -221,6 +275,26 @@ bool use_resident_car_part(Cpu& c,Memory& m,uint64_t& parts){
         frame.cars.pop_back();
         return false;
     }
+    if(look_test::capture&&frame.view==0&&c.S3==m.ReadU32(0x80110d0c)){
+        auto& point=look_test::screen;
+        const auto& pivot=car.part.transform[3];
+        if(pivot[2]>0&&point.part!=0&&(point.part==99||slot==0||slot==41||slot==42)){
+            point.x=frame.centre_x+frame.lens*pivot[0]/pivot[2];
+            point.y=frame.centre_y+frame.lens*pivot[1]/pivot[2];
+            point.part=slot;
+            if(look_test::stationary(look::frameNumber)&&slot>=41&&slot<=42){
+                const auto& v=frame.camera;
+                const scene_geometry::Position center={int32_t(m.ReadU32(c.S3+0xa0)),
+                    int32_t(m.ReadU32(c.S3+0xa4)),int32_t(m.ReadU32(c.S3+0xa8))};
+                const auto eye=scene_geometry::track_transform(v,center)[3];
+                log_line("Aim %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d",look::frameNumber,
+                    int(frame.lens),int(frame.centre_y*1000),int(1000*pivot[1]),int(1000*pivot[2]),
+                    int(1000*eye[1]),int(1000*eye[2]),int(center[1]),int(v.camera[1]),int(v.axes[1][2]),
+                    int(v.axes[1][1]),int(center[0]-v.camera[0]),int(center[2]-v.camera[2]),
+                    int(v.axes[0][1]),int(v.axes[2][1]));
+            }
+        }
+    }
     car.materials=materials;
     car.reversed=word(12)!=0;
     car.tint=word(0x8c);
@@ -328,7 +402,15 @@ void prepare_race_scene_cars(Cpu& c,Memory& m){
 #ifdef NFS4_PROJECTED_PRECISION
     RaceWorkScope measure(RaceWork::Cars);
     void build_race_cars_with_effects(Cpu&,Memory&);
+#if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
+    prepare_grid_detail(m);
+#endif
     build_race_cars_with_effects(c,m);
+#if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
+    if(frame.view==0&&race_test_enabled()&&graphics_scene_number()%120==0)
+        log_line("Vita grid detail scene %u nearby %u medium %u far %u",
+                 graphics_scene_number(),grid.nearby,grid.medium,grid.far);
+#endif
     effects_limit=m.ReadU32(0x1f800004)&0x1fffff;
 #else
     (void)c;
@@ -340,6 +422,9 @@ void prepare_race_scene_cars(Cpu& c,Memory& m){
 // The track file and palette links are available after module startup.
 // Build the same resident meshes before starting the simulation clock.
 void preload_race_track(Memory& m){
+#if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
+    grid={};
+#endif
     if(race_scene_track.empty()||!m.ReadU32(0x8013e7b4)||!m.ReadU32(0x8011f454))return;
 #if defined(NFS4_INDEPENDENT_SIM) || defined(__SWITCH__)
     if(game_disc)game_disc->release_menu();
@@ -359,15 +444,29 @@ void preload_race_track(Memory& m){
 void preview_race_lighting(Memory&,const RaceSceneFrame&);
 #endif
 void direct::build_world(Cpu& c,Memory& m){
-#ifdef NFS4_INDEPENDENT_SIM
-    pipeline::acquire();
-#endif
     const u32 id=m.ReadU32(c.A0);
     if(id>=cameras.size())unavailable("native race view",id);
-    std::swap(frame,cameras[id]);
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    staging_camera=id==0&&pipeline::can_stage_camera();
+    if(!staging_camera)
+#endif
+    {
+#ifdef NFS4_INDEPENDENT_SIM
+        pipeline::acquire();
+#endif
+        std::swap(frame,cameras[id]);
+    }
     begin_car_visibility(m,c.A0);
     if(!prepare_race_scene(c,m))unavailable("native track unavailable",id);
     prepare_race_scene_world(c,m);
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    // Start lighting as soon as the previous view has released its buffers.
+    if(staging_camera){
+        if(pipeline::can_stage_camera())return;
+        pipeline::acquire();
+        staging_camera=false;
+    }
+#endif
 #ifdef __vita__
     preview_race_lighting(m,frame);
 #endif
@@ -383,8 +482,54 @@ void direct::build_cars(Cpu& c,Memory& m){
     const bool pending=plan_world(frame);
 #endif
     prepare_race_scene_cars(c,m);
+    if(look_test::capture&&frame.view==0){
+        const auto& p=look_test::screen;
+        const float scale=p.points?1000.f/p.points:0;
+        if(look_test::quick){
+            // Bounded telemetry for a full grid. Never bridge deliberate
+            // rear-view cuts or holes in the visible shadow.
+            struct Window {
+                unsigned n=0,missing=0,over=0,peak_frame=0;
+                float peak=0,body=0;
+            };
+            static Window w;
+            static float y=0,dy=0,h=0,dh=0;
+            static unsigned last=0,run=0;
+            const unsigned f=look::frameNumber;
+            if(f==1){w={};last=run=0;}
+            if(!p.points||p.part==99||p.points!=p.precise||look_test::rear_test(f)){
+                if(!look_test::rear_test(f))++w.missing;
+                run=0;
+            }else{
+                const float height=p.sy/p.points-p.y;
+                if(last+1!=f)run=0;
+                if(run>=2){
+                    const float a=std::abs(height-h-dh)*.5f;
+                    w.body=std::max(w.body,std::abs(p.y-y-dy)*.5f);
+                    if(a>w.peak){w.peak=a;w.peak_frame=f-1;}
+                    ++w.n;
+                    if(a>1)++w.over;
+                }
+                dy=p.y-y;y=p.y;dh=height-h;h=height;last=f;++run;
+            }
+            if(f%300==0){
+                log_line("Shadow window %u measured %u unavailable %u over %u peak %u at %u body %u",
+                         f,w.n,w.missing,w.over,unsigned(w.peak*1000),w.peak_frame,unsigned(w.body*1000));
+                w={};
+            }
+        }else log_line("Contact %u %u %d %d %u %d %d %u",look::frameNumber,p.part,
+                       int(p.x*1000),int(p.y*1000),p.points,int(p.sx*scale),int(p.sy*scale),p.precise);
+        look_test::capture=false;
+    }
 #ifdef NFS4_SCENE_JOBS
     if(pending)finish_frame_job(nullptr);
+#endif
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    if(staging_camera){
+        pipeline::acquire();
+        staging_camera=false;
+        preview_race_lighting(m,frame);
+    }
 #endif
     end_car_visibility();
     const int id=frame.view;
@@ -420,11 +565,19 @@ void record_race_scene_horizon(u32 first,u32 limit){
 }
 
 bool race_scene_horizon_packet(u32 address){
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    // Sealed passes carry their own draw flags. Never inspect live ranges.
+    if(pipeline::pending())return false;
+#endif
     address&=0x1fffff;
     return frame.view>=0&&address>=horizon_first&&address<horizon_limit;
 }
 
 bool race_scene_effect_packet(u32 address){
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    // Sealed passes carry their own draw flags. Never inspect live ranges.
+    if(pipeline::pending())return false;
+#endif
     address&=0x1fffff;
     return frame.view>=0&&address>=effects_first&&address<effects_limit&&
            !race_scene_horizon_packet(address);
@@ -433,6 +586,10 @@ bool race_scene_effect_packet(u32 address){
 void reset_race_scene_frame(){
 #ifdef NFS4_DIRECT_DRAWS
     for(auto& camera:cameras)camera.view=-1;
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+    // Retirement can also be requested by a VRAM change during collection.
+    if(staging_camera)return;
+#endif
 #endif
     collecting_objects=false;
     frame.view=-1;

@@ -22,7 +22,7 @@ display settings. Press B there to return to graphics.
 | Smooth Movies | On or Off | On |
 | Movie Size | Original aspect ratio or Stretch | Original |
 | 3D Filter | Linear or Point | Linear |
-| Race Graphics → Anti-Aliasing | Off, FXAA Fast, FXAA | Off |
+| Race Graphics → Antialiasing | Off, FXAA Fast, FXAA | Off |
 | Race Graphics → Draw Distance | 75%, 100%, 125%, 150%, 200%, 300%, 400%, Unlimited | 100% |
 | Race Graphics → Fog Distance | 75%, 100%, 125%, 150%, 200%, Off | 100% |
 | Race Graphics → Rival Models | Auto or Max | Auto |
@@ -47,7 +47,8 @@ replaces **Smooth UI**. The game reads your existing `graphics.cfg` and
 selects **Classic** for `smooth_ui=0` or **Classic Smooth** for `smooth_ui=1`.
 Once you choose a style, the saved `ui_style` takes precedence.
 
-FXAA filters the final race frame. Draw Distance scales the track visibility
+With Modern HD, FXAA filters the 3D scene after upscaling and before the
+HUD is drawn. Other styles use the final race frame. Draw Distance scales the track visibility
 range and Fog Distance adjusts daytime haze. At 100% the radius matches the
 game's original full-detail road range. Every percentage applies to
 detailed roads, markings, trees and static roadside props. Unlimited removes
@@ -134,20 +135,26 @@ The desktop check in `switch/heap_check.cpp` exercises the range selection
 with simulated page boundaries, including the 0.1.6 failure offset.
 
 For a one-lap test, place an ASCII file named `race-test.cfg` beside the NRO.
-The following example runs Landstrasse with three AI copies of the player car.
+The following example runs Landstrasse with seven AI drivers using the player model.
 
 ```ini
 track=6
-rivals=3
+rivals=7
 night=0
 weather=0
 ```
 
 The track must exist on the mounted disc. Optional fields default to zero.
-Rivals accepts 0 through 3, night and weather accept 0 or 1. The game removes
+Rivals accepts 0 through 7, night and weather accept 0 or 1. The game removes
 the file before the automated drive, isolates both memory cards, and exits
 after 60 frames of results. It ignores steering and menu input during the
 test. Hold Plus and Minus to stop early. Normal launches need no test files.
+
+The right stick uses the desktop direction immediately outside a radius of
+21 input units and returns directly to the chase view at or inside it.
+Use `look_test=4` for a rear-view tap at rest and while driving. The journal
+also reports the actual grid, moving opponents and projected shadow motion
+in 300-frame windows. Run `python tools/check_look_trace.py startup.log`.
 
 Add `look_test=1` for a right-stick check during the drive. Use track 3 in
 daylight for the reference run. The game injects 8-bit right-stick samples
@@ -155,6 +162,22 @@ for 820 frames, including the centre threshold, two complete turns in
 opposite directions and small movements around the rear view. Run
 `python tools/check_look_trace.py startup.log` to check the rendered angles
 relative to the moving car. This test does not measure controller hardware.
+
+Use `look_test=3` to start with two turns around the parked car. Run
+`python tools/check_look_trace.py --parked startup.log` to check the
+camera, projected car position and shadow as well as the drive. Both
+variants simulate uneven polling after the moving turns. With `look_test=2`
+(moving) or `look_test=3` (parked first), frames 2340 through 5939 also
+record the connected controller's right stick while the game drives.
+On an untouched controller the checker also measures vertical motion of
+the body and its shadow separately for that minute. Keep the trace from
+the uneven polling segment, which crosses a change in road gradient.
+
+For a host check of conservative clip rejection, 4-bit and 8-bit effects,
+palette changes and wrapping at the VRAM boundary, compile and run
+`tools/check_console_visibility.cpp` with a C++17 compiler. In the race
+log, `Expanded effect triangles` reports reuse of expanded palette pages.
+The expanded path uses the same blend and filtering code as indexed draws.
 
 The portable scene producer samples camera and vehicle motion together.
 Physics still runs at 64 Hz. Each view uses the same sampled pose for the
@@ -173,6 +196,11 @@ durations may come from different frames. Swap time includes VSync.
 The worst scene in each sample has a separate breakdown for that interval.
 Call gaps measure intervals between the starts of consecutive swaps.
 The main interval counter measures the time between their returns.
+On race entry a fade may already carry the first scene number. Keep the
+loading image until the camera submits the first native view. The first
+view has a separate begin-to-swap timer. A full test with N native views
+then covers N−1 swap intervals. The final sequence report counts every
+swap through results, including the last partial reporting window.
 The loading log includes the number of environment maps and grid parts
 prepared in advance. Camera visibility only applies when drawing. When a
 material variant first appears, the early scene log reports new models

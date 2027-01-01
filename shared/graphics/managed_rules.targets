@@ -7,7 +7,7 @@
         <DefineConstants Condition="'$(MSBuildProjectName)' == 'RecompOne.Runtime'">$(DefineConstants);NFS4_SHARED_SAMPLING</DefineConstants>
     </PropertyGroup>
     <Target Name="GenerateSurfaceRules" BeforeTargets="CoreCompile"
-            Inputs="$(MSBuildThisFileDirectory)command_rules.hpp;$(MSBuildThisFileDirectory)surface_rules.hpp;$(MSBuildThisFileDirectory)effect_rules.hpp;$(MSBuildThisFileDirectory)ui_rules.hpp;$(MSBuildThisFileDirectory)ui_sampling.hpp;$(MSBuildThisFileDirectory)pause_input.hpp;$(GraphicsRoot)tools/emit_surface_rules.py"
+            Inputs="$(MSBuildThisFileDirectory)frame_timing.hpp;$(MSBuildThisFileDirectory)command_rules.hpp;$(MSBuildThisFileDirectory)surface_rules.hpp;$(MSBuildThisFileDirectory)effect_rules.hpp;$(MSBuildThisFileDirectory)ui_rules.hpp;$(MSBuildThisFileDirectory)ui_sampling.hpp;$(MSBuildThisFileDirectory)pause_input.hpp;$(GraphicsRoot)tools/emit_surface_rules.py"
             Outputs="$(IntermediateOutputPath)SurfaceRules.g.cs">
         <Exec Command="&quot;$(GraphicsPython)&quot; -I &quot;$(GraphicsRoot)tools/emit_surface_rules.py&quot; &quot;$(IntermediateOutputPath)SurfaceRules.g.cs&quot; &quot;$(MSBuildProjectName)&quot;"/>
         <ItemGroup>

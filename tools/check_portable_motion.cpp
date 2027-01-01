@@ -172,6 +172,202 @@ void secondary(){
     }
 }
 
+void vehicle_axes(){
+    start(1);
+    // Switch p-drive2.log, Float 2849 and 2854. The simulation held each
+    // slightly non-unit orientation for several ticks. Use its transpose
+    // for the inverse, which the trace does not record separately.
+    constexpr int sample[][9]={
+        {39159,-96,-52701,-5841,65088,-4533,51983,7048,38730},
+        {38736,-96,-53033,-5905,65088,-4500,52251,7048,38299}
+    };
+    constexpr u32 offsets[]={0xf0,0x1c4};
+    double peak=0;
+    int held[2]{},turn[2]{};
+    for(unsigned step=0;step<13;++step){
+        const unsigned which=step>=4&&step<9;
+        const auto& raw=sample[which];
+        const unsigned elapsed=step+(step!=0); // start with a double tick
+        const int x=23952500+26900*int(elapsed);
+        m.WriteU32(tick,3039+elapsed);
+        m.WriteU32(car(0)+0xa0,x);
+        int original[2][9];
+        for(unsigned b=0;b<2;++b)for(unsigned j=0;j<9;++j){
+            original[b][j]=raw[b?3*(j%3)+j/3:j];
+            m.WriteU32(car(0)+offsets[b]+4*j,u32(original[b][j]));
+        }
+        motion_frame(m);
+        eye(0,x-follow);
+        motion_vehicles(m);
+        if(step){
+            int shown[2][9];
+            for(unsigned b=0;b<2;++b){
+                for(unsigned j=0;j<9;++j)shown[b][j]=int(m.ReadU32(car(0)+offsets[b]+4*j));
+                for(unsigned r=0;r<3;++r)for(unsigned s=0;s<=r;++s){
+                    double dot=0;
+                    for(unsigned j=0;j<3;++j)dot+=double(shown[b][3*r+j])*shown[b][3*s+j];
+                    const double error=std::abs(dot/unit/unit-(r==s?1.:0.));
+                    peak=std::max(peak,error);
+                    check(error<.00025,b?"inverse basis changed scale":"vehicle basis changed scale",step);
+                }
+            }
+            for(unsigned j=0;j<9;++j)
+                check(std::abs(shown[0][j]-shown[1][3*(j%3)+j/3])<=2,"inverse lost orientation",step);
+            if(step==4||step==9)turn[which]=shown[0][0];
+            else{
+                if(!held[which])held[which]=shown[0][0];
+                check(held[which]==shown[0][0],"unchanged vehicle basis drifted",step);
+            }
+        }
+        motion_restore();
+        for(unsigned b=0;b<2;++b)for(unsigned j=0;j<9;++j)
+            check(int(m.ReadU32(car(0)+offsets[b]+4*j))==original[b][j],"physics basis changed",step);
+    }
+    for(int x:turn)check(held[1]<x&&x<held[0],"vehicle turn was not interpolated");
+    std::printf("Vehicle and inverse peak orthogonality error %.6f\n",peak);
+    motion_reset();
+}
+
+void shadow_heights(){
+    {
+        nfs4vita::presentation::ContactHeight height;
+        int peak=0;
+        for(int i=0;i<80;++i){
+            const int y=(i&1)?-35400:-38600;
+            const int offset=height.sample(y,i==0);
+            if(i>=3)peak=std::max(peak,std::abs(y+offset+37000));
+        }
+        check(peak==0,"alternating clearance survived");
+        check(!height.sample(0,false),"landing used stale contacts");
+        int last=0,step=0;
+        for(int i=0;i<6;++i){
+            const int y=9000+height.sample(9000,false);
+            check(y>=last&&y<=9000&&std::abs(y-last-step)<=1500,"clearance step jerk");
+            step=y-last;last=y;
+        }
+        check(last==9000,"clearance stalled");
+        check(!height.sample(-20000,true),"camera cut used stale contacts");
+        check(!height.sample(-20000,false),"constant contact changed");
+    }
+    start(2);
+    constexpr u32 physicsClock=0x8011f368;
+#ifdef __vita__
+    constexpr unsigned period=1001;
+#else
+    constexpr unsigned period=1000;
+#endif
+    constexpr int rise[]={4831,-3917};
+    constexpr int wheelOffset[]={-37003,-36011,-39401,-38919};
+    constexpr unsigned bytes=0x85c;
+    u8 saved[2][bytes];
+    int peakBefore=0,peakAfter=0;
+    unsigned corrected[2]{},raw=0,doubles=0;
+    unsigned last=0;
+    for(unsigned frame=0;frame<720;++frame){
+        // Include a duplicate tick, a clock wrap and a newly opened mirror.
+        const unsigned t=frame==510?last:frame*64*period/60000;
+        if(t-last==2)++doubles;
+        last=t;
+        const unsigned now=0xffffff80u+t;
+        const int x=int(t)*unit/4;
+        m.WriteU32(tick,t);
+        m.WriteU32(physicsClock,now);
+        for(unsigned i=0;i<2;++i){
+            const u32 p=car(i);
+            const int age=int((t+i)&1);
+            const int y=int(t)*rise[i];
+            m.WriteU32(p+0xa0,x+i*unit);
+            m.WriteU32(p+0xa4,u32(y));
+            m.WriteU32(p+0x9c,now-age);
+            // Non-integral velocity tests truncation towards zero downhill.
+            m.WriteU32(p+0xb0,u32(rise[i]*64+(i?-31:31)));
+            for(unsigned w=0;w<4;++w)
+                m.WriteU32(p+0x290+0x30*w,u32(y-age*rise[i]+wheelOffset[w]));
+        }
+        if(frame==300)m.WriteU16(camera+0x70,4);
+        motion_frame(m);
+        for(unsigned id=0;id<=(frame>=420?1u:0u);++id){
+            eye(id,x-follow);
+            const bool exact=!frame||frame==300||frame==510||(id&&frame==420);
+            for(unsigned i=0;i<2;++i)
+                std::memcpy(saved[i],m.mapped_span(car(i),bytes,false),bytes);
+            motion_vehicles(m);
+            for(unsigned i=0;i<2;++i){
+                const u32 p=car(i);
+                const int body=int(m.ReadU32(p+0xa4));
+                if(exact)check(body==int(t)*rise[i],"raw shadow frame used old body",i);
+                // Reproduce the final loop of Newton_CalcRealShadowCoordinates:
+                // it adds the current tick's vertical travel to every contact.
+                const int speed=int(m.ReadU32(p+0xb0));
+                const int age=int(m.ReadU32(physicsClock)-m.ReadU32(p+0x9c));
+                const int travel=(speed<0?(speed+63):speed)>>6;
+                int before[4];
+                for(unsigned w=0;w<4;++w){
+                    before[w]=int(m.ReadU32(p+0x290+0x30*w))+age*travel;
+                    m.WriteU32(p+0x1ec+12*w,u32(before[w]));
+                }
+                motion_shadow(m,p);
+                for(unsigned w=0;w<4;++w){
+                    const unsigned offset=0x1ec+12*w;
+                    const int after=int(m.ReadU32(p+offset));
+                    const int expected=body+wheelOffset[w];
+                    if(exact)check(after==before[w],"raw view changed shadow",w);
+                    if(after!=before[w])++corrected[i];
+                    peakBefore=std::max(peakBefore,std::abs(before[w]-expected));
+                    peakAfter=std::max(peakAfter,std::abs(after-expected));
+                    // Contacts and prediction are rounded separately.
+                    check(std::abs(after-expected)<=2,"shadow detached from displayed car",4*i+w);
+                    // Only the four scratch Y coordinates survive restoration.
+                    std::memcpy(saved[i]+offset,&after,4);
+                }
+            }
+            if(exact)++raw;
+            motion_restore();
+            for(unsigned i=0;i<2;++i){
+                motion_shadow(m,car(i));
+                check(!std::memcmp(saved[i],m.mapped_span(car(i),bytes,false),bytes),
+                      "shadow changed restored physics or reused a retired pose",i);
+            }
+        }
+    }
+    check(raw>=4&&doubles>30&&corrected[0]>1500&&corrected[1]>1500&&peakBefore>3000,
+          "shadow test missed stale suspension contacts");
+    std::printf("%.2f Hz shadow peak error in 16.16 units: %d before, %d after\n",
+                60000./period,peakBefore,peakAfter);
+    motion_reset();
+
+    // A crest reaches the front axle first. A common correction used to
+    // lift the rear of the shadow even with both rear contacts unchanged.
+    start(1);
+    const u32 p=car(0);
+    m.WriteU32(p+0xb0,0);
+    m.WriteU32(p+0xa4,0);
+    int prior=0;
+    for(int i=0;i<20;++i){
+        m.WriteU32(tick,i);
+        const int drop=i>=7?6000:0;
+        for(unsigned w=0;w<4;++w)
+            m.WriteU32(p+0x290+0x30*w,u32(wheelOffset[w]-(w<2?drop:0)));
+        motion_frame(m);
+        eye(0,-follow);
+        motion_vehicles(m);
+        for(unsigned w=0;w<4;++w)
+            m.WriteU32(p+0x1ec+12*w,m.ReadU32(p+0x290+0x30*w));
+        motion_shadow(m,p);
+        const int shown=wheelOffset[0]-int(m.ReadU32(p+0x1ec));
+        check(shown>=prior&&shown-prior<=2300,"front shadow jumped at crest",i);
+        if(i>=14)check(shown==drop,"shadow did not settle on new grade",i);
+        prior=shown;
+        for(unsigned w=2;w<4;++w)
+            check(int(m.ReadU32(p+0x1ec+12*w))==wheelOffset[w],"rear shadow moved early",i);
+        motion_restore();
+        for(unsigned w=0;w<4;++w)
+            check(int(m.ReadU32(p+0x290+0x30*w))==wheelOffset[w]-(w<2?drop:0),
+                  "crest altered wheel contact",i);
+    }
+    motion_reset();
+}
+
 void cuts(){
     start(1);
     unsigned interpolated=0;
@@ -206,6 +402,8 @@ void cuts(){
 int main(){
     fleet();
     secondary();
+    vehicle_axes();
+    shadow_heights();
     cuts();
     std::puts("PASS portable motion, 16 cars, 4 views, RAM and wheel spin, 1100 frames with cuts and tags");
 }

@@ -3,6 +3,7 @@
 #include "../shared/graphics/surface_rules.hpp"
 #ifdef NFS4_DIRECT_DRAWS
 #include "direct_commands.hpp"
+#include "look_test.hpp"
 #ifdef __vita__
 #include "renderer.hpp"
 #include <atomic>
@@ -103,10 +104,13 @@ Vertex light_center(Memory& m,u32 xy,u32 tint){
 }
 Vertex corner(Cpu& c,Memory& m,u32 index){return lamp(m,c.SP+4*int16_t(m.ReadU16(index)));}
 Draw window(u16 mode){auto d=page(mode);d.kind=Kind::Window;return d;}
-void select_palette(Memory& m,Draw& d,u32 cache,u32 tex,int z){
-    if(d.state.clut!=65535)return;
-    d.state.clut=m.ReadU16(EffectRules::Palette(m.ReadU16(tex+10),z,
+u16 palette(Memory& m,unsigned clut,u32 cache,u32 tex,int z){
+    if(clut!=65535)return u16(clut);
+    return m.ReadU16(EffectRules::Palette(m.ReadU16(tex+10),z,
         int16_t(m.ReadU16(cache+0xdc)),int16_t(m.ReadU16(cache+0xde))));
+}
+void select_palette(Memory& m,Draw& d,u32 cache,u32 tex,int z){
+    d.state.clut=palette(m,d.state.clut,cache,tex,z);
 }
 bool in_range(Memory& m,int z){return EffectRules::InRange(z,int(m.ReadU32(0x8013ea98)));}
 void effect(Memory& m,u32 cache,Draw d,int bias){
@@ -347,18 +351,11 @@ void prepared_tyre(Memory& m,u32 seg,u32 tint,int raw,const TyreSegment& segment
     const u32 uv=m.ReadU32(0x8013e4c4+(flags&1)*4);
     const u32 start=flags?tint:m.ReadU32(seg+32);
     const u32 end=flags?tint:m.ReadU32(m.ReadU32(seg+40)+16);
-    auto& d=effect_command(m,EffectRules::SkidLayer(raw));
-    auto point=[&](unsigned i,const TyreVertex& source,u32 color){
-        auto& v=d.v[i];
-        v=source.make();
-        SetColor(v,color);
-        const u16 coord=m.ReadU16(uv+4*i);
-        v.u=u8(coord);v.v=u8(coord>>8);
-    };
-    point(0,segment.first[0],start);point(1,segment.first[1],start);
-    point(2,segment.second[0],end);point(3,segment.second[1],end);
-    texture(d,m,uv);
-    select_palette(m,d,0x1f800000u,uv,raw);
+    const u16 clut=palette(m,m.ReadU16(uv+2),0x1f800000u,uv,raw);
+    queue_tyre(m,EffectRules::SkidLayer(raw),
+               {{segment.first[0],segment.first[1],segment.second[0],segment.second[1]},
+                {start,end},{m.ReadU16(uv),m.ReadU16(uv+4),m.ReadU16(uv+8),m.ReadU16(uv+12)},
+                m.ReadU16(uv+6),clut});
 }
 bool Skidmark(Cpu& c,Memory& m,Vertex a,const TyreSegment& segment){
     u32 cache=c.S1,seg=c.T1;
@@ -386,15 +383,114 @@ static void contact_depth(Draw& d){
         p.inv_depth=1.f/std::max(1.f,z-SurfaceRules::ContactBias(z));
     }
 }
+namespace {
+// The four Draw_tVertex records are shared scratch, overwritten for each
+// car. Retain their signed 16.16 coordinates only on the scene producer.
+constexpr u32 shadow_base=0x80117ba0;
+struct ShadowSource {
+    u32 owner=0,count=0;
+    int32_t xyz[4][3]{};
+} shadow_source;
+
+// ShadowPrimClip puts the corners and midpoints in the car cache at
+// four times the normal scale. Its centre lies on the 0--3 diagonal.
+bool shadow_pair(u32 off,unsigned& a,unsigned& b){
+    switch(off){
+    case 0xac:a=b=0;break;
+    case 0xb4:a=b=1;break;
+    case 0xbc:a=b=3;break;
+    case 0x3d0:a=b=2;break;
+    case 0x3d8:a=0;b=1;break;
+    case 0x3e0:a=1;b=3;break;
+    case 0x3e8:a=3;b=2;break;
+    case 0x3f0:a=2;b=0;break;
+    case 0x3f8:a=0;b=3;break;
+    default:return false;
+    }
+    return true;
+}
+
+// Replace only the draw's projected values. Preserve the integer GTE
+// FIFO, clipping decisions, UVs, depth layer and guest memory.
+void refine_shadow(Memory& m,Draw& d,u32 owner,u32 cache,const u32 (&addresses)[4]){
+    const auto& source=shadow_source;
+    if(!owner||owner!=source.owner||source.count!=4)return;
+    float points[4][3];
+    for(unsigned i=0;i<4;++i){
+        if(!d.v[i].decal)return;
+        unsigned a=i,b=i;
+        if(cache&&!shadow_pair(addresses[i]-cache,a,b))return;
+        for(unsigned k=0;k<3;++k){
+            const auto x=source.xyz[a][k],y=source.xyz[b][k];
+            const int expected=cache?2*((x>>10)+(y>>10)):(x>>10);
+            if(expected!=int16_t(m.ReadU16(addresses[i]+2*k)))return;
+            points[i][k]=(float(x)+float(y))*(cache?1.f/512:1.f/2048);
+        }
+    }
+    // Both shadow paths load their own GTE transform. Use its actual
+    // signs, translation and lens, including mirrored and widescreen views.
+    float r[10],t[3];
+    for(int i=0;i<5;++i){
+        const u32 pair=Gte_ReadControl(i);
+        r[2*i]=int16_t(pair)/4096.f;r[2*i+1]=int16_t(pair>>16)/4096.f;
+    }
+    for(int i=0;i<3;++i)t[i]=float(int32_t(Gte_ReadControl(5+i)));
+    const float h=u16(Gte_ReadControl(26));
+    const float ox=int32_t(Gte_ReadControl(24))/65536.f,oy=int32_t(Gte_ReadControl(25))/65536.f;
+    for(unsigned i=0;i<4;++i){
+        auto& v=d.v[i];
+        const auto& p=points[i];
+        auto axis=[&](int k){return t[k]+p[0]*r[3*k]+p[1]*r[3*k+1]+p[2]*r[3*k+2];};
+        const float w=std::max({1.e-6f,axis(2),h*.5f});
+        const float factor=std::min(131071.f/65536.f,h/w);
+        auto pixel=[&](int k,float origin){
+            return std::clamp(origin+std::clamp(axis(k),-32768.f,32767.f)*factor,-1024.f,1023.f);
+        };
+        v.x=pixel(0,ox);v.y=pixel(1,oy);
+        const float depth=w*SurfaceRules::ShadowScale(cache!=0);
+        v.q=1.f/depth;
+        v.inv_depth=1.f/std::max(1.f,depth-SurfaceRules::GroundBias(depth));
+    }
+    if(look_test::capture&&owner==m.ReadU32(0x80110d0c))look_test::screen.precise+=4;
+}
+}
+
+void ShadowCorner(Cpu& c,Memory& m){
+    auto& source=shadow_source;
+    const unsigned i=c.S1;
+    if(i==0)source.count=0;
+    if(i>=4||c.S2!=shadow_base+8*i||i!=source.count){source.count=0;return;}
+    const u32 owner=c.S3-0x1e8-12*i;
+    if(!i)source.owner=owner;
+    if(owner!=source.owner){source.count=0;return;}
+    for(unsigned k=0;k<3;++k)
+        source.xyz[i][k]=int32_t(m.ReadU32(c.SP+0x10+4*k)+m.ReadU32(c.S4+4*k));
+    ++source.count;
+}
+
+// The race car draw keeps its Car_tObj in S3. ShadowPrim preserves it,
+// but ShadowPrimClip saves S3 at SP+0x34 before reusing it for subdivision.
+// DivideShadowPrim enters the direct path before allocating a stack frame.
+static inline void capture_shadow(Cpu& c,Memory& m,const Draw& d,bool divided){
+    if(!look_test::capture)return;
+    const u32 owner=divided?m.ReadU32(c.SP+0x34):c.S3;
+    if(!owner||owner!=m.ReadU32(0x80110d0c))return;
+    for(const auto& p:d.v)look_test::shadow(p.x,p.y);
+}
 void CarShadow(Cpu& c,Memory& m){
     u32 uv=c.S2,tint=m.ReadU32(c.S0+0x8c);
     auto a=ground(14,tint,m.ReadU16(uv));
     project3(m,c.S1+8,c.S1+24,c.S1+16);
     auto d=decal(m,uv,a,tint,tint);
+    if(c.S1==shadow_base)
+        refine_shadow(m,d,c.S3,0,{c.S1,c.S1+8,c.S1+16,c.S1+24});
     contact_depth(d);
     Gte_Avsz4();int z=SurfaceRules::ShadowLayer(int(Gte_Read(7)),false);
     m.WriteU32(c.S0+0x3c,z);
-    if(in_range(m,z))enqueue(m.ReadU32(c.S0)+4*z,d);
+    if(in_range(m,z)){
+        capture_shadow(c,m,d,false);
+        enqueue(m.ReadU32(c.S0)+4*z,d);
+    }
 }
 void DividedShadow(Cpu& c,Memory& m){
     u32 cache=m.ReadU32(c.SP+36),color=m.ReadU32(cache+0x8c);
@@ -405,6 +501,7 @@ void DividedShadow(Cpu& c,Memory& m){
     auto a=ground(14,color,uv(16),scale);
     project3(m,c.A1,c.A2,c.A3);
     auto d=polygon(a,ground(12,color,uv(20),scale),ground(14,color,uv(28),scale),ground(13,color,uv(24),scale),true);
+    if(cache)refine_shadow(m,d,m.ReadU32(c.SP+0x34),cache,{c.A0,c.A1,c.A3,c.A2});
     contact_depth(d);
     int z=0;
     if(!m.ReadU32(0x8013e608)){
@@ -415,6 +512,7 @@ void DividedShadow(Cpu& c,Memory& m){
     if(int16_t(m.ReadU16(c.A0+4))<0&&int16_t(m.ReadU16(c.A1+4))<0&&
        int16_t(m.ReadU16(c.A2+4))<0&&int16_t(m.ReadU16(c.A3+4))<0)return;
     texture(d,m,m.ReadU32(c.SP+32));d.after=Display_RaceActive&&!Display_MenuModelFrame;
+    capture_shadow(c,m,d,true);
     enqueue(m.ReadU32(cache)+4*z,d);
 }
 void ShowroomQuad(Cpu& c,Memory& m){

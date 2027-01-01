@@ -9,6 +9,7 @@ void begin_scene();
 void seal_passes();
 #ifdef __vita__
 void start_probe();
+bool can_stage_camera();
 void prepare();
 bool prepare_materials(Consume consume);
 #endif

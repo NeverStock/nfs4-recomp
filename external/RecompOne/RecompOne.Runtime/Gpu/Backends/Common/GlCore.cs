@@ -433,6 +433,7 @@ public sealed partial class GlCore : IGpuBackend
             // A loading image replaces the whole menu page, then updates
             // its caption and progress bar in small strips. A VRAM copy,
             // unlike those uploads, may carry high-resolution geometry.
+            if (rt.Covers(x, y, x + w - 1, y + h - 1)) rt.SceneAaPending = false;
             rt.UploadOnly = upload && (rt.UploadOnly || rt.Covers(x, y, x + w - 1, y + h - 1));
             SyncRtFromVram(rt, x, y, w, h);
         }
@@ -522,7 +523,7 @@ public sealed partial class GlCore : IGpuBackend
         _hudScaleY = sy;
         _hudOffsetX = offsetX;
         _dissolve = f.Dissolve;
-        if (_count > 0 && ((_upscale != null && _kHud != _env.FitHud) || target != _kTarget || _kQuantizedAlpha || f.QuantizedAlpha ||
+        if (_count > 0 && (_kHud != _env.FitHud || target != _kTarget || _kQuantizedAlpha || f.QuantizedAlpha ||
 #if NFS4_SHARED_SAMPLING
             !CommandRules.Fits((uint)_count, (uint)vertsNeeded, MaxVerts) ||
             !CommandRules.SameScope(_kOwner, owner, _kDepth, useDepth, _kSurfaceDecal, surfaceDecal,
@@ -1105,6 +1106,7 @@ public sealed partial class GlCore : IGpuBackend
 
     private void FillRtFull(GlDisplayRt rt, ushort color15)
     {
+        rt.SceneAaPending = false;
         rt.InvalidateDepth();
         float r = (color15 & 0x1F) / 31f, g = ((color15 >> 5) & 0x1F) / 31f, b = ((color15 >> 10) & 0x1F) / 31f;
         var a = (color15 & 0x8000) != 0 ? 1f : 0f;
@@ -1191,6 +1193,55 @@ public sealed partial class GlCore : IGpuBackend
                 _kTwAndX, _kTwAndY, _kTwOrX, _kTwOrY));
     }
 
+    private uint _sceneAaSource;
+    private int _sceneAaWidth, _sceneAaHeight;
+
+    private static int DisplayAA(GlDisplayRt? rt) =>
+        rt is { SceneAaPending: false } && SmoothInterface && HdInterface
+            ? 0 : Host.HostWindow.GraphicsOptions.RaceAA;
+
+    private static int BeginHdHud(GlDisplayRt rt)
+    {
+        if (!rt.SceneAaPending || !SmoothInterface || !HdInterface || !Display.RaceActive) return 0;
+        rt.SceneAaPending = false;
+        return Host.HostWindow.GraphicsOptions.RaceAA;
+    }
+
+    // Reuse the display shader with the whole camera as input. Copy only
+    // color on the GPU and retain the guest mask, depth and stencil in place.
+    private unsafe void ResolveSceneAA(GlDisplayRt rt, int aa)
+    {
+        _gl.ActiveTexture(TextureUnit.Texture0);
+        if (_sceneAaSource == 0) _sceneAaSource = _gl.GenTexture();
+        _gl.BindTexture(TextureTarget.Texture2D, _sceneAaSource);
+        if (_sceneAaWidth != rt.TexW || _sceneAaHeight != rt.TexH)
+        {
+            (_sceneAaWidth, _sceneAaHeight) = (rt.TexW, rt.TexH);
+            _gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba8, (uint)rt.TexW, (uint)rt.TexH,
+                0, PixelFormat.Rgba, PixelType.UnsignedByte, null);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)GLEnum.Linear);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)GLEnum.Linear);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)GLEnum.ClampToEdge);
+            _gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)GLEnum.ClampToEdge);
+        }
+        _gl.CopyTexSubImage2D(TextureTarget.Texture2D, 0, 0, 0, 0, 0, (uint)rt.TexW, (uint)rt.TexH);
+        _gl.Disable(EnableCap.Blend);
+        _gl.Disable(EnableCap.DepthTest);
+        _gl.Disable(EnableCap.StencilTest);
+        _gl.Disable(EnableCap.CullFace);
+        _gl.Disable(EnableCap.ScissorTest);
+        _gl.ColorMask(true, true, true, false);
+        _gl.UseProgram(_progPresent);
+        _gl.BindVertexArray(_presentVao);
+        _gl.Uniform1(_uRaceAA, aa);
+        _gl.Uniform2(_uPixel, 1f / rt.TexW, 1f / rt.TexH);
+        _gl.Uniform2(_uPresentOrigin, 0f, 0f);
+        _gl.Uniform2(_uPresentSize, (float)rt.TexW, rt.TexH);
+        _gl.Uniform2(_uPresentTexSize, (float)rt.TexW, rt.TexH);
+        _gl.DrawArrays(PrimitiveType.TriangleStrip, 0, 4);
+        _gl.ColorMask(true, true, true, true);
+    }
+
     public void Flush()
     {
         if (_count == 0) return;
@@ -1206,7 +1257,12 @@ public sealed partial class GlCore : IGpuBackend
         {
             _gl.BindFramebuffer(FramebufferTarget.Framebuffer, rt.Fbo);
             _gl.Viewport(0, 0, (uint)rt.TexW, (uint)rt.TexH);
-            if (_kHud && !_kDepth && !rt.MenuModelFrame) _upscale?.BeforeHud(rt);
+            if (_kHud && !_kDepth && !rt.MenuModelFrame)
+            {
+                int aa = BeginHdHud(rt);
+                if (aa != 0) ResolveSceneAA(rt, aa);
+                _upscale?.BeforeHud(rt);
+            }
             destTex = rt.Tex;
         }
 
@@ -1646,7 +1702,7 @@ public sealed partial class GlCore : IGpuBackend
         _gl.Disable(EnableCap.ScissorTest);
         _gl.Disable(EnableCap.CullFace);
 
-        int aa = race && src != null ? Host.HostWindow.GraphicsOptions.RaceAA : 0;
+        int aa = race && src != null ? DisplayAA(src) : 0;
         int upscale = _upscale != null && race && src != null
             ? Host.HostWindow.GraphicsOptions.RaceUpscaler : 0;
         // Both upscalers resolve the scene before compositing the HUD.
@@ -1830,6 +1886,7 @@ public sealed partial class GlCore : IGpuBackend
         if (_vbo != 0) _gl.DeleteBuffer(_vbo);
         if (_presentVbo != 0) _gl.DeleteBuffer(_presentVbo);
         if (_vao != 0) _gl.DeleteVertexArray(_vao);
+        if (_sceneAaSource != 0) _gl.DeleteTexture(_sceneAaSource);
         _upscale?.Dispose();
         if (_presentVao != 0) _gl.DeleteVertexArray(_presentVao);
         if (_progPrim != 0) _gl.DeleteProgram(_progPrim);

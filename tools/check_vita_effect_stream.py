@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from check_vita_render_pairs import fixed_clock_host, NATIVE
-from check_vita_skid_runs import DRAWS, replace
+from check_vita_skid_runs import instrument_draws
 
 sys.path.insert(0, str(NATIVE/'media'))
 from bench_full_races import CASES
@@ -27,8 +27,7 @@ def digest(path):
 
 def compile_host(args,build,root,overlay):
     source=(overlay or NATIVE)/'direct_draw.cpp'
-    submit='    if(!graphics_draw(pts,d.count,s,d.identity,d.sprite))'
-    code='#include <cstdio>\n#include <cstddef>\n'+replace(source.read_text(),submit,DRAWS+submit)
+    code=instrument_draws(source)
     target=root/'host'
     fixed_clock_host(build.resolve(),target,args.compiler,
                      overrides=[('direct_draw',code)],previous_sources=overlay)

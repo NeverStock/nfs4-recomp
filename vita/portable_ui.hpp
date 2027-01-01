@@ -30,6 +30,9 @@ inline bool tile(Draw& d,Atlas type,int index,float u0=0,float v0=0,float u1=1,f
         d.v[i].v=y+(i&2?v1:v0)*(grid.h-4);
     }
     d.state.ui_atlas=type==Atlas::Map?2:1;
+#ifdef __SWITCH__
+    if(type==Atlas::Font)d.state.ui_atlas=font_atlas;
+#endif
     return true;
 }
 }

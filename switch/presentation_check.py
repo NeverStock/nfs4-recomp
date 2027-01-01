@@ -25,7 +25,8 @@ def test_source():
         'unsigned scene_number=1;\n' +
         gl.region('bool create_surface(', 'bool overlaps(') +
         gl.region('static GLuint pause_image=', '#endif\nvoid blit(') +
-        'namespace shader {constexpr char FullscreenVs120[]=R"GLSL(' + shader['FullscreenVs120'] + ')GLSL";}\n' +
+        'namespace shader {constexpr char FullscreenVs120[]=R"GLSL(' + shader['FullscreenVs120'] + ')GLSL";\n' +
+        'constexpr char SwitchSceneAA[]=R"GLSL(' + shader['SwitchSceneAA'] + ')GLSL";}\n' +
         (gl.ROOT/'switch/upscale.inc').read_text(encoding='utf-8').replace(
             '#include "upscale_shaders.inc"', '#include "../switch/upscale_shaders.inc"') + '\n' +
         gl.region('bool graphics_pause_copy(', '#endif\nvoid graphics_target(') +
@@ -165,6 +166,7 @@ void check_pages(){
     a.stamp=1;b.stamp=2;
     assert(!graphics_pause_copy(0,0,320,240,0,256));
     allocate(a);a.valid=a.wide=true;a.scene=1;
+    a.aa_resolved=true;
     GLint filter=0;bind(0,a.color);
     glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,&filter);
     assert(filter==GL_LINEAR);
@@ -175,7 +177,7 @@ void check_pages(){
     assert(graphics_pause_copy(0,0,320,240,0,256));
     assert(pause_image==destination);
     auto verify=[&](Target& dst){
-        assert(dst.valid&&dst.wide&&dst.changed&&dst.scene==1);
+        assert(dst.valid&&dst.wide&&dst.changed&&dst.scene==1&&dst.aa_resolved);
         glBindFramebuffer(GL_FRAMEBUFFER,dst.fbo);
         u8 px[4]{};
         glReadPixels(10,10,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);
@@ -188,6 +190,7 @@ void check_pages(){
     const auto original=destination;
     reserve_blend_destination();
     assert(destination!=original && pause_image==original);
+    b.aa_resolved=false; // A reused page must not change the frozen background.
     assert(graphics_pause_copy(16,272,180,140,16,16));
     verify(a);
     end_pause_copy();

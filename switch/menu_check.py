@@ -326,7 +326,7 @@ void check_menu(){
 '''
     main = gl.code.replace('int test(){', source + '\nint test(){', 1)
     assert '    init_light_program();' in main
-    return '#include <vector>\n#include "texture_decode.hpp"\n#include "depth_palette.hpp"\n#include "../switch/car_glass.hpp"\n' + main.replace(
+    return '#include <vector>\n#include "texture_decode.hpp"\n#include "depth_palette.hpp"\n#include "../switch/car_glass.hpp"\n#include "../switch/effect_page.hpp"\n' + main.replace(
         '    init_light_program();', '    check_menu();\n    check_cutout();\n    init_light_program();', 1)
 
 

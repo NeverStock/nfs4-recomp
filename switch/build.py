@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VITA = ROOT / 'vita'
 sys.path.insert(0, str(VITA))
 from build import generate_sources
+from ui_assets import embed
 
 
 def build(args):
@@ -38,6 +39,8 @@ def build(args):
     if not (ROOT/'generated/nfs4.cs').exists():
         raise SystemExit('Run the game translation and tools/apply_patches.py first.')
     generated = generate_sources(gen, True, True)
+    embed(gen/'font_data.hpp', (ROOT/'switch/font.a8.z').read_bytes())
+    generated.append(ROOT/'switch/font.cpp')
     sources = [p for p in sorted(VITA.glob('*.cpp'))
                if p.name not in ('renderer_gxm.cpp', 'simulation_loop.cpp', 'vehicle_step.cpp')]
     sources.extend((VITA/'dev/entry.cpp', ROOT/'switch/launch.cpp', ROOT/'switch/update.cpp', *generated))

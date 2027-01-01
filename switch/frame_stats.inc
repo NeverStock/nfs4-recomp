@@ -11,10 +11,12 @@ struct FrameStats {
     unsigned draws=0,batches=0,copies=0;
     double max_gap=0,max_before=0,max_swap=0;
     double gap_wait=0,gap_swap=0;
+    double work_sum=0,work_peak=0;
+    unsigned work_count=0,work_over=0;
     unsigned gap_scene=0;
 
     void present(Mode next,unsigned current_epoch,Time before,Time after,
-                 double waited=0,unsigned scene=0){
+                 double waited=0,unsigned scene=0,Time resolve={}){
         using ms=std::chrono::duration<double,std::milli>;
         const bool transition=mode!=next||epoch!=current_epoch;
         if(!transition){
@@ -25,6 +27,15 @@ struct FrameStats {
             if(submit>1000.0/(mode==Movie?15:60)+1.0)++long_submissions;
             longest_submission=std::max(longest_submission,submit);
             total_sleep+=waited;
+            // The first default framebuffer command can block on the
+            // compositor. Track producer time separately from that wait.
+            if(mode==Race&&resolve!=Time{}&&resolve>=last&&resolve<=before){
+                const double work=std::max(0.,ms(resolve-last).count()-waited);
+                work_sum+=work;
+                work_peak=std::max(work_peak,work);
+                work_over+=work>1000./60;
+                ++work_count;
+            }
             if(gap>(mode==Movie?83.34:25.0))++late;
             // Count jitter separately from a likely missed refresh. The
             // exact maximum remains in the log even within this tolerance.
@@ -48,6 +59,8 @@ struct FrameStats {
             // A mode change ends the old sample at its previous swap.
             const double elapsed=ms((transition?previous:after)-start).count();
             if(elapsed>=500||(next==Unknown&&elapsed>0)){
+                if(work_count)log_line("Switch pre-resolve %u intervals mean %.2f max %.2f ms over budget %u",
+                                       work_count,work_sum/work_count,work_peak,work_over);
                 auto record=transition?log_line:switch_checkpoint;
                 record("%s %u intervals %.2f FPS, max gap %.2f ms, pre-swap %.2f ms, swap %.2f ms, late %u, UI %u draws %u batches, %u copies, jitter %u, worst scene %u wait %.2f swap %.2f other %.2f ms, call gaps %u max %.2f ms, mean sleep %.2f ms",
                        names[mode],intervals,1000.0*intervals/elapsed,max_gap,max_before,max_swap,
@@ -57,6 +70,7 @@ struct FrameStats {
             }
         }
         mode=next;epoch=current_epoch;start=after;
+        work_sum=work_peak=0;work_count=work_over=0;
         max_gap=max_before=max_swap=0;
         longest_submission=total_sleep=0;long_submissions=0;
         gap_wait=gap_swap=0;gap_scene=0;

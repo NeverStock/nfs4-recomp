@@ -4,6 +4,21 @@
 #include <cmath>
 
 namespace nfs4vita {
+// A ground quad has positive clip W. Reject only if all four points
+// miss the same guest clip edge, allowing for the native scissor rounding
+// and the raster guard at the lowest handheld render scale.
+template<class Point>
+inline bool outside_ground(const Point (&v)[4],const Style& s){
+    const float l=s.l-4.f,r=s.r+5.f,t=s.t-4.f,b=s.b+5.f;
+    unsigned outside=15;
+    for(const auto& p:v){
+        const float x=p.x+s.ox,y=p.y+s.oy;
+        outside&=unsigned(x<l)|(unsigned(x>r)<<1)|(unsigned(y<t)<<2)|(unsigned(y>b)<<3);
+        if(!outside)return false;
+    }
+    return true;
+}
+
 // The collision mesh and the rendered road may differ by a fraction of a
 // screen pixel. Bound the correction in inverse depth at grazing angles.
 inline float ground_slope(const Vertex& a,const Vertex& b,const Vertex& c){

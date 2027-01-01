@@ -87,7 +87,33 @@ static void check_pending(){
     std::puts("PASS pending sectors, block boundaries, retirement and failed read");
 }
 
+static void check_seek_window(){
+    auto owner=std::make_unique<Cache>();
+    auto& c=*owner;
+    // Freeze the worker between hints so an accidental eviction cannot
+    // be masked by an immediate read of the same block.
+    for(auto& s:c.items){
+        s.first=32000+32*unsigned(&s-c.items);
+        s.length=32;
+        s.state.store(Cache::Ready);
+    }
+    c.cursor=7;
+    unsigned char out;
+    c.hint_stream(32240);
+    assert(c.get(32240,0,1,&out)&&c.accepted==2);
+    assert(c.in_flight(32256)&&c.in_flight(32288));
+    c.cursor=7;
+    c.hint_stream(32240);
+    assert(c.get(32240,0,1,&out)&&c.accepted==2);
+    // The previous block is missing. Fetching it must retain the next one.
+    c.items[6].state.store(Cache::Empty);
+    c.hint_stream(32208);
+    assert(c.in_flight(32208)&&c.get(32224,0,1,&out)&&c.accepted==3);
+    std::puts("PASS read-ahead keeps active and adjacent sectors on seek");
+}
+
 int main(){
+    check_seek_window();
     check_pending();
     check_banks();
     namespace fs=std::filesystem;

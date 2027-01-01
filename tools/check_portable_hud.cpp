@@ -30,7 +30,14 @@ u32 define(Memory& m,int id,int width,int height){
 }
 void expect(const Draw& d,Atlas atlas,int cell){
     const auto& g=ui::grids[int(atlas)];
-    assert(d.state.ui_atlas==(atlas==Atlas::Map?2:1));
+    unsigned expected=atlas==Atlas::Map?2:1;
+#ifdef __SWITCH__
+    if(atlas==Atlas::Font){
+        expected=ui::font_atlas;
+        assert(g.w==76&&g.h==76&&g.columns==16&&g.count==288);
+    }
+#endif
+    assert(d.state.ui_atlas==expected);
     assert(d.v[0].u==g.x+2+cell%g.columns*g.w);
     assert(d.v[0].v==g.y+2+cell/g.columns*g.h);
     assert(d.v[3].u-d.v[0].u==g.w-4&&d.v[3].v-d.v[0].v==g.h-4);

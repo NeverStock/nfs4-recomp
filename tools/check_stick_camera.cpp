@@ -170,80 +170,64 @@ void rotation(bool orbit){
     for(double mean:sum)check(std::abs(mean-4)<.35,"turn speed depends on tick grouping",frames);
 }
 
-void deadzone(bool orbit){
-    start(orbit);
-    double last=0;
-    for(unsigned i=0;i<300;++i){
-        const bool nearCentre=i<60||(i>=120&&i<180);
-        const int x=nearCentre?21+int(i%2):(i<240?127:0);
-        const auto pose=sample(i,x,0);
-        const auto angle=pose.yaw;
-        if(i<60)check(std::abs(angle)<.01,"21/22 jitter activated rotation",i);
-        check(std::abs(angle-last)<35,"abrupt stick engagement or release",i);
-        if(i==119||i==239)check(std::abs(angle-90)<.5,"stick failed to reach requested yaw",i);
-        if(i>=240)check(std::abs(angle)<=std::abs(last)+.1,"nonmonotonic return",i);
-        last=angle;
+void directInput(bool orbit){
+    // Compare the projected view, not just the signal at the pad hook.
+    for(bool mirror:{false,true}){
+        start(orbit,mirror);
+        constexpr int input[][2]={{0,0},{0,-127},{0,0},{127,0},{0,-127},{-127,0},
+                                  {0,0},{21,0},{22,0},{21,0},{1,-32},{-1,-32},
+                                  {0,0},{0,-22},{0,-21},{-128,128},{0,0}};
+        for(unsigned i=0;i<300;++i){
+            const auto& xy=input[i%(sizeof(input)/sizeof(input[0]))];
+            const int x=xy[0],y=xy[1];
+            const double target=x*x+y*y>21*21?std::atan2(mirror?-double(x):double(x),double(y))/rad:0;
+            const auto pose=sample(i,x,y);
+            check(std::abs(difference(pose.yaw,target))<.05,"input delayed, suppressed or animated",i);
+        }
     }
-    check(std::abs(last)<.01,"camera failed to centre",300);
-
-    start(orbit);
-    last=0;
-    unsigned entered=0,released=0;
-    for(unsigned i=0;i<120;++i){
-        const bool engaging=i<60;
-        const int x=(engaging?25:22)+int(i%2);
-        const double angle=sample(i,x,0).yaw;
-        if(last<45&&angle>=45)++entered;
-        if(last>=45&&angle<45)++released;
-        if(i==0)check(std::abs(angle)<.01,"25 activated free look from rest",i);
-        check(engaging?angle>=last-.01:angle<=last+.01,"reversal at a dead-zone boundary",i);
-        if(i%60>=45)
-            check(std::abs(angle-(engaging?90:0))<.05,"unsteady boundary hold",i);
-        last=angle;
-    }
-    check(entered==1&&released==1,"unexpected number of free-look transitions",120);
 }
 
-void partialStick(bool orbit){
-    // Slight stick noise close to the rear direction used to alternate
-    // between the two branches of atan2 at intermediate deflections.
-    for(bool cross:{false,true}){
-        start(orbit);
-        double previous=0,onset=0,transition=0,steady=0;
-        for(unsigned i=0;i<105;++i){
-            const bool odd=i%2!=0;
-            const int x=i<45?0:(cross?(odd?-1:1):(odd?-4:-5));
-            const double angle=sample(i,x,-32).yaw;
-            // The initial 4-count command is a deliberate 7 degree turn.
-            // Measure the successive 1-count changes separately once settled.
-            if(i>=45){
-                auto& peak=i<47?onset:(i<60?transition:steady);
-                peak=std::max(peak,std::abs(difference(angle,previous)));
-            }
-            previous=angle;
-        }
-        std::printf("  rear %s initial %.3f, transient %.3f, steady %.3f deg\n",
-                    cross?"+/-1":"-4/-5",onset,transition,steady);
-        check(onset<(cross?2:3),"rear input caused an abrupt turn",47);
-        check(transition<2,"rear stick transition jumped",60);
-        check(steady<(cross?2:1),"unstable rear view under one-count noise",105);
+void parkedScale(){
+    start(true);
+    // Camera_AcquireTarget uses a piecewise linear square root. For the
+    // parked Switch capture (arm 314884, rise 86442 in 16.16) the axes
+    // have different lengths. Rounding a low bit after removing yaw
+    // must not switch between two apparent sizes of the same car.
+    write(car+0xa0,0);write(car+0xa4,0);write(car+0xa8,0);
+    write(view-8,0);
+    double lo=1000,hi=-1000;
+    for(unsigned i=0;i<600;++i){
+        PadSample pad;
+        const double phase=std::max(0,int(i)-30)*2*rad;
+        pad.rx=u8(128+std::lround(124*std::sin(phase)));
+        pad.ry=u8(128-std::lround(124*std::cos(phase)));
+        set_pad_sample(0,pad);
+        write(0x8011f394,tick(i));
+        motion_frame(m);
+        write(view,0);write(view+4,86442);write(view+8,-314884);
+        basis(view+12);
+        Driving_Orbit(m,0,cam,view);
+        const double angle=std::atan2(-read(view),-read(view+8));
+        const double s=std::sin(angle),c=std::cos(angle);
+        const double axes[]={65086*c,0,-65086*s,255*s,65007,255*c,66055*s,-260,66055*c};
+        for(unsigned j=0;j<9;++j)write(view+12+4*j,axes[j]);
+        Driving_LookFromCar(m,0,cam,view);
+        motion_camera(m,0,view);
+        motion_vehicles(m);
+        auto cameraSpace=[](unsigned row){
+            double v=0;
+            for(unsigned j=0;j<3;++j)
+                v+=double(read(view+12+12*row+4*j))*(read(car+0xa0+4*j)-read(view+4*j));
+            return v;
+        };
+        const double depth=cameraSpace(2);
+        check(depth>0,"parked car behind camera",i);
+        const double y=120-190.*(0xdc00/double(unit))*cameraSpace(1)/depth;
+        lo=std::min(lo,y);hi=std::max(hi,y);
+        motion_restore();
     }
-
-    // Sweep part of a circle at a radius below full activation, then
-    // retrace it. Both passes cross the signed angle boundary.
-    start(orbit);
-    double previous=0,peak=0,extent=0;
-    for(unsigned i=0;i<=480;++i){
-        const double angle=rad*std::min(i,480-i);
-        const int x=int(std::lround(32*std::sin(angle)));
-        const int y=int(std::lround(32*std::cos(angle)));
-        const double shown=sample(i,x,y).yaw;
-        peak=std::max(peak,std::abs(difference(shown,previous)));
-        extent=std::max(extent,std::abs(shown));
-        previous=shown;
-    }
-    std::printf("  partial circle max %.3f deg, extent %.3f deg\n",peak,extent);
-    check(peak<4&&extent>10,"partial stick sweep snapped or was suppressed",480);
+    std::printf("  parked car Y %.4f..%.4f px\n",lo,hi);
+    check(hi-lo<.02,"parked car changed scale during orbit",600);
 }
 
 void forcedView(){
@@ -260,15 +244,75 @@ void forcedView(){
     }
     m.WriteU32(forcedLook,0);
 }
+
+void cornerWall(){
+    // Accelerate into a 40 m bend on an incline. A steady sideways look
+    // must follow the displayed heading even when a wall clips the eye.
+    start(true);
+    PadSample pad;pad.rx=218;pad.ry=38;
+    set_pad_sample(0,pad);
+    double last=0,lo=100,hi=-100,drift=0;
+    for(unsigned i=0;i<900;++i){
+        const double t=tick(i);
+        const double heading=t<320?t*t/1280:.5*(t-160);
+        const double s=std::sin(heading*rad),c=std::cos(heading*rad);
+        const int x=0x28000000+int(std::lround(40*unit*(1-c)));
+        const int z=-0x28000000+int(std::lround(40*unit*s)),y=int(t)*4096;
+        write(car+0xa0,x);write(car+0xa4,y);write(car+0xa8,z);
+        basis(car+0xf0,heading);basis(car+0x1c4,-heading);
+        m.WriteU32(0x8011f394,tick(i));
+        motion_frame(m);
+        m.WriteU32(view-8,0);
+        write(view,x-8*unit*s);write(view+4,y+2*unit);write(view+8,z-8*unit*c);
+        Driving_Orbit(m,0,cam,view);
+        // Repeated wall entry, then alternate the smallest possible
+        // correction with an unobstructed view at the edge of the road.
+        const bool shortArm=i<600&&i%150>=50;
+        if(shortArm){
+            write(view,x+.375*(read(view)-x));
+            write(view+8,z+.375*(read(view+8)-z));
+        }else if(i>=600&&i%2)write(view,read(view)+1);
+        const int dx=x-read(view),dz=z-read(view+8);
+        const double checked=std::hypot(dx,dz);
+        const double aim=std::atan2(double(dx),double(dz));
+        const double pitch=std::atan2(2*unit,checked);
+        const double sn=std::sin(aim),cs=std::cos(aim),up=std::sin(pitch),f=std::cos(pitch);
+        const double axes[]={cs,0,-sn,sn*up,f,cs*up,sn*f,-up,cs*f};
+        for(unsigned j=0;j<9;++j)write(view+12+4*j,unit*axes[j]);
+        Driving_LookFromCar(m,0,cam,view);
+        motion_camera(m,0,view);
+        motion_vehicles(m);
+        const int ax=read(car+0xa0)-read(view),az=read(car+0xa8)-read(view+8);
+        const double reach=std::hypot(ax,az);
+        const double shown=std::atan2(double(read(view+36)),double(read(view+44)))/rad;
+        const double body=std::atan2(double(read(car+0x108)),double(read(car+0x110)))/rad;
+        check(read(view+4)-read(car+0xa4)==2*unit,"height changed on the bend",i);
+        if(shortArm)check(reach<=checked+1,"camera passed the wall",i);
+        const double pitchOut=std::atan2(-read(view+40),std::hypot(read(view+36),read(view+44)));
+        check(std::abs(pitchOut-std::atan2(2*unit,reach))<.001,"lost vertical target at wall",i);
+        check(std::abs(difference(shown,std::atan2(double(ax),double(az))/rad))<.05,
+              "lost horizontal target at wall",i);
+        if(i>=100)drift=std::max(drift,std::abs(difference(shown-body,45)));
+        if(t>325){
+            const double step=difference(shown,last);
+            lo=std::min(lo,step);hi=std::max(hi,step);
+        }
+        last=shown;
+        motion_restore();
+    }
+    std::printf("  wall turn step %.3f..%.3f deg, relative drift %.3f deg\n",lo,hi,drift);
+    check(lo>.48&&hi<.59&&drift<.05,"unsmoothed turn at a wall",900);
+}
 }
 
 int main(){
     for(bool orbit:{false,true}){
         rotation(orbit);
-        deadzone(orbit);
-        partialStick(orbit);
+        directInput(orbit);
     }
+    parkedScale();
     forcedView();
+    cornerWall();
     motion_reset();
     std::puts("PASS stick camera, moving target, mirror, slope, wall, dead zone, release, angle wrap and forced look");
 }

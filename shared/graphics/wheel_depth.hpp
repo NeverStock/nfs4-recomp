@@ -4,6 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#if defined(__ARM_NEON) && (defined(__vita__) || defined(NFS4_DESKTOP_MESH))
+#define NFS4_WHEEL_NEON
+#include <arm_neon.h>
+#elif defined(NFS4_DESKTOP_MESH) && (defined(__SSE2__) || defined(_M_X64))
+#define NFS4_WHEEL_SSE2
+#include <emmintrin.h>
+#endif
 
 namespace nfs4::graphics::wheel_depth {
 using Vec=std::array<float,3>;
@@ -38,6 +45,121 @@ inline Points points(Ram& m,std::uint32_t mesh){
     return {m.mapped_span(addr,count*6,false),count};
 }
 
+#if defined(NFS4_WHEEL_SSE2)
+// Four packed XYZ triples occupy exactly 24 bytes. The loads overlap by
+// eight bytes so even a group ending at a page boundary is safe.
+struct FourPoints { __m128i xy,z; };
+inline FourPoints load_four(const std::uint8_t* src){
+    __m128i a,b;
+    std::memcpy(&a,src,16);
+    std::memcpy(&b,src+8,16);
+    const auto p01=_mm_unpacklo_epi16(a,_mm_srli_si128(a,6));
+    const auto p23=_mm_unpacklo_epi16(_mm_srli_si128(b,4),_mm_srli_si128(b,10));
+    return {_mm_unpacklo_epi32(p01,p23),_mm_unpackhi_epi32(p01,p23)};
+}
+inline __m128 to_float4(__m128i v){
+    return _mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpacklo_epi16(v,v),16));
+}
+#endif
+
+// Only process complete groups. NEON also needs halfword alignment.
+struct TyreBounds {int left,right,radius;};
+inline TyreBounds tyre_bounds(const Points& v){
+    if(!v.count)return {};
+    TyreBounds b{32767,-32768,0};
+    unsigned i=0;
+#if defined(NFS4_WHEEL_NEON)
+    if(v.count>=4&&!(reinterpret_cast<std::uintptr_t>(v.data)&1)){
+        auto lo=vdup_n_s16(32767),hi=vdup_n_s16(-32768);
+        auto radius=vdup_n_u16(0);
+        for(;i+4<=v.count;i+=4){
+            const auto xyz=vld3_s16(reinterpret_cast<const std::int16_t*>(v.data+6*i));
+            lo=vmin_s16(lo,xyz.val[0]);
+            hi=vmax_s16(hi,xyz.val[0]);
+            // The magnitude of -32768 is representable only as unsigned.
+            const auto y=vreinterpret_u16_s16(vabs_s16(xyz.val[1]));
+            const auto z=vreinterpret_u16_s16(vabs_s16(xyz.val[2]));
+            radius=vmax_u16(radius,vmax_u16(y,z));
+        }
+        lo=vpmin_s16(lo,lo);
+        hi=vpmax_s16(hi,hi);
+        radius=vpmax_u16(radius,radius);
+        b={vget_lane_s16(vpmin_s16(lo,lo),0),vget_lane_s16(vpmax_s16(hi,hi),0),
+           vget_lane_u16(vpmax_u16(radius,radius),0)};
+    }
+#elif defined(NFS4_WHEEL_SSE2)
+    if(v.count>=4){
+        auto lo=_mm_set1_epi16(32767),hi=_mm_set1_epi16(-32768);
+        for(;i+4<=v.count;i+=4){
+            const auto p=load_four(v.data+6*i);
+            // Fold Y and Z into the upper lanes. Keep signed extrema until
+            // the scalar reduction so abs(-32768) is computed in 32 bits.
+            const auto xz=_mm_unpacklo_epi64(p.xy,p.z);
+            lo=_mm_min_epi16(lo,_mm_min_epi16(p.xy,xz));
+            hi=_mm_max_epi16(hi,_mm_max_epi16(p.xy,xz));
+        }
+        lo=_mm_min_epi16(lo,_mm_srli_epi64(lo,32));
+        hi=_mm_max_epi16(hi,_mm_srli_epi64(hi,32));
+        lo=_mm_min_epi16(lo,_mm_srli_epi64(lo,16));
+        hi=_mm_max_epi16(hi,_mm_srli_epi64(hi,16));
+        b={std::int16_t(_mm_extract_epi16(lo,0)),std::int16_t(_mm_extract_epi16(hi,0)),
+           std::max(-int(std::int16_t(_mm_extract_epi16(lo,4))),int(std::int16_t(_mm_extract_epi16(hi,4))))};
+    }
+#endif
+    for(;i<v.count;++i){
+        const auto p=v[i];
+        b.left=std::min(b.left,int(p[0]));
+        b.right=std::max(b.right,int(p[0]));
+        b.radius=std::max({b.radius,std::abs(int(p[1])),std::abs(int(p[2]))});
+    }
+    return b;
+}
+
+inline float arch_edge(const Points& skin,float side,float y,float z,float reach){
+    float arch=0;
+    unsigned i=0;
+#if defined(NFS4_WHEEL_NEON)
+    if(skin.count>=4&&!(reinterpret_cast<std::uintptr_t>(skin.data)&1)){
+        const auto cy=vdupq_n_f32(y),cz=vdupq_n_f32(z),limit=vdupq_n_f32(reach);
+        auto edge=vdupq_n_f32(0);
+        for(;i+4<=skin.count;i+=4){
+            const auto xyz=vld3_s16(reinterpret_cast<const std::int16_t*>(skin.data+6*i));
+            const auto dy=vabdq_f32(vcvtq_f32_s32(vmovl_s16(xyz.val[1])),cy);
+            const auto dz=vabdq_f32(vcvtq_f32_s32(vmovl_s16(xyz.val[2])),cz);
+            const auto inside=vandq_u32(vcleq_f32(dy,limit),vcleq_f32(dz,limit));
+            const auto x=vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(xyz.val[0])),side);
+            edge=vmaxq_f32(edge,vbslq_f32(inside,x,vdupq_n_f32(0)));
+        }
+        const auto pair=vmax_f32(vget_low_f32(edge),vget_high_f32(edge));
+        arch=vget_lane_f32(vpmax_f32(pair,pair),0);
+    }
+#elif defined(NFS4_WHEEL_SSE2)
+    if(skin.count>=4){
+        const auto cy=_mm_set1_ps(y),cz=_mm_set1_ps(z),limit=_mm_set1_ps(reach);
+        const auto sign=_mm_set1_ps(-0.f),direction=_mm_set1_ps(side);
+        auto edge=_mm_setzero_ps();
+        for(;i+4<=skin.count;i+=4){
+            const auto p=load_four(skin.data+6*i);
+            const auto dy=_mm_andnot_ps(sign,_mm_sub_ps(to_float4(_mm_srli_si128(p.xy,8)),cy));
+            const auto dz=_mm_andnot_ps(sign,_mm_sub_ps(to_float4(p.z),cz));
+            const auto inside=_mm_and_ps(_mm_cmple_ps(dy,limit),_mm_cmple_ps(dz,limit));
+            edge=_mm_max_ps(edge,_mm_and_ps(inside,_mm_mul_ps(to_float4(p.xy),direction)));
+        }
+        edge=_mm_max_ps(edge,_mm_movehl_ps(edge,edge));
+        arch=_mm_cvtss_f32(_mm_max_ss(edge,_mm_shuffle_ps(edge,edge,0x55)));
+    }
+#endif
+    for(;i<skin.count;++i){
+        const auto p=skin[i];
+        if(std::abs(p[2]-z)<=reach&&std::abs(p[1]-y)<=reach)
+            arch=std::max(arch,side*p[0]);
+    }
+    return arch;
+}
+
+#undef NFS4_WHEEL_NEON
+#undef NFS4_WHEEL_SSE2
+
 // Return model units for the depth test only. The camera transform contains
 // non-uniform projection scales, so use its inverse, not its transpose.
 // Some rear hubs are at the axle centre, others at the individual wheels.
@@ -52,12 +174,9 @@ inline float clearance(float side,const CameraSpaceTransform& body,const Points&
     const Vec lateral={normal[0]*inv,normal[1]*inv,normal[2]*inv};
     const Vec delta={wheel[3][0]-body[3][0],wheel[3][1]-body[3][1],wheel[3][2]-body[3][2]};
     const float hub=side*dot(lateral,delta);
-    int edge=0,radius=0;
-    for(unsigned i=0;i<tyre.count;++i){
-        const auto p=tyre[i];
-        edge=std::max(edge,int(side)*p[0]);
-        radius=std::max({radius,std::abs(int(p[1])),std::abs(int(p[2]))});
-    }
+    const auto bounds=tyre_bounds(tyre);
+    const int edge=std::max(0,int(side)*(side<0?bounds.left:bounds.right));
+    const int radius=bounds.radius;
     if(!edge||!radius)return 0;
     const float outer=hub+edge*dot(lateral,wheel[0]);
     // Use the face, not the steering axis, for visibility. Never bring the
@@ -72,12 +191,7 @@ inline float clearance(float side,const CameraSpaceTransform& body,const Points&
     const float z=dot(cross(body[0],body[1]),delta)*inv;
     // The edges of a coarse flank may span the complete wheel opening.
     // Include their endpoints on either side, even under suspension travel.
-    float arch=0;
-    for(unsigned i=0;i<skin.count;++i){
-        const auto p=skin[i];
-        if(std::abs(p[2]-z)<=2.25f*radius&&std::abs(p[1]-y)<=2.25f*radius)
-            arch=std::max(arch,side*p[0]);
-    }
+    const float arch=arch_edge(skin,side,y,z,2.25f*radius);
     if(!arch)return 0;
     // The lateral excursion of the circular face is invariant under spin.
     // Fade continuously at oblique angles and limit the shift near the lens.

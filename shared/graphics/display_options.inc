@@ -208,7 +208,7 @@ unsigned graphics_options(int index,int delta,char (*rows)[32],unsigned capacity
         }
 #endif
         auto* extra=rows+aa_index;
-        std::snprintf(extra[0],32,"ANTI-ALIASING|%s",aa_modes[display.aa]);
+        std::snprintf(extra[0],32,"ANTIALIASING|%s",aa_modes[display.aa]);
         if(race_options.draw==RaceOptions::unlimited)std::strcpy(extra[1],"DRAW DISTANCE|UNLIMITED");
         else std::snprintf(extra[1],32,"DRAW DISTANCE|%u%%",race_options.draw);
         if(race_options.fog)std::snprintf(extra[2],32,"FOG DISTANCE|%u%%",race_options.fog);

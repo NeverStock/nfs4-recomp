@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.8
+
+- Synchronize camera and vehicle interpolation across desktop and handheld builds when frame times vary.
+- Improve high-refresh presentation on desktop and right-stick camera response on handhelds.
+- Apply FXAA before the Modern HD HUD on Windows, Linux, macOS and Switch. Preserve the HUD when switching to the pause menu.
+- Improve small HD glyphs and race presentation on Switch. Reduce drawing work on Vita at the starting grid and during races.
+
+See the [release notes](packaging/releases/v0.2.8.md) for installation and update instructions.
+
 ## 0.2.7
 
 - Smooth right-stick camera turns and the return to centre on Vita and Switch. Prevent small stick movements from toggling free look near the dead zone or reversing the camera as it passes the rear view.

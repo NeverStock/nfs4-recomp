@@ -132,13 +132,10 @@ inline Pose prepare(Source source,std::uint32_t owner,std::uint32_t axes,std::ui
         tyre.radial_z=local(dual,t[2]);
         // Disc meshes include the transparent corners of a square. Use
         // the half-width, not the length of the diagonal, as rolling radius.
-        tyre.left=tyre.right=v[0][0];
-        for(unsigned j=0;j<v.count;++j){
-            const auto p=v[j];
-            tyre.left=std::min(tyre.left,float(p[0]));
-            tyre.right=std::max(tyre.right,float(p[0]));
-            tyre.radius=std::max(tyre.radius,float(std::max(std::abs(int(p[1])),std::abs(int(p[2])))));
-        }
+        const auto bounds=tyre_bounds(v);
+        tyre.left=float(bounds.left);
+        tyre.right=float(bounds.right);
+        tyre.radius=float(bounds.radius);
         if(tyre.radius<8||tyre.radius>extent*1.5f||std::abs(tyre.distance({0,1,0},extent))>tyre.radius)return pose;
         // Newton_FindGroundElevationAndNormal stores four separate hits,
         // front left/right then rear left/right. A kerb may be under just
@@ -198,10 +195,7 @@ inline float arch_depth(Source source,std::uint32_t owner,std::uint32_t axes,std
     if(std::abs(det)<.01f)return 0;
     const auto x=scale(cross(arch[1],arch[2]),1.f/det);
     const float a=dot(x,wheel[1]),b=dot(x,wheel[2]);
-    float r=0;
-    for(unsigned i=0;i<v.count;++i){
-        auto p=v[i];r=std::max(r,float(std::max(std::abs(int(p[1])),std::abs(int(p[2])))));
-    }
+    const float r=float(tyre_bounds(v).radius);
     return std::min(.1f*std::max(0.f,arch[3][2]),fade*(bias+4.f+r*std::sqrt(a*a+b*b)));
 }
 }
