@@ -16,8 +16,8 @@ import pvr_paths
 from check_lan_hooks import check_lan_hooks
 from ui_assets import generate_ui
 
-def generate_sources(output, projected, direct=False, vehicle_jobs=False, independent=False):
-    sources=translate(output,projected,direct,vehicle_jobs,independent)
+def generate_sources(output, projected, direct=False, vehicle_jobs=False, independent=False, part_transforms=False):
+    sources=translate(output,projected,direct,vehicle_jobs,independent,part_transforms)
     if direct:
         check_lan_hooks(output)
         generate_ui(output)

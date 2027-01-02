@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.9
+
+- Reduce work for daylight track lighting and vehicle parts on desktop and handhelds. Reuse Metal render state and discard temporary depth data on Vita.
+- Save both vibration levels for each player, including changes made from the pause menu.
+- Align display settings across platforms and offer five UI styles. Fix the Modern HD name entry font and CLK-GTR label.
+- Remove the redundant Back entry from the LAN menu.
+
+See the [release notes](packaging/releases/v0.2.9.md) for installation and update instructions.
+
 ## 0.2.8
 
 - Synchronize camera and vehicle interpolation across desktop and handheld builds when frame times vary.

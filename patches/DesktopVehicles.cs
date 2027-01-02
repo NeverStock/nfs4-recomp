@@ -66,6 +66,54 @@ internal static partial class DesktopVehicles
         Game.fixedmult_Orig(c, mem);
     }
 
+    // Both vehicle part transforms use the original Q16 rounding after
+    // every multiply. Keep the stack image and final multiply observable.
+    public static bool PartTransform(CpuContext c, PSMemory mem)
+    {
+        uint frame = c.SP - 56, src = c.A0, matrix = c.A1, dst = c.A2;
+        if (!mem.CanMapSimulation || !Work(mem, frame, 56) || !Work(mem, src, 12) ||
+            !Work(mem, matrix, 36) || !Work(mem, dst, 12) ||
+            Overlap(frame, 56, src, 12) || Overlap(frame, 56, matrix, 36) ||
+            Overlap(frame, 56, dst, 12) || PgxpMemory.HasProjection(src, 3) ||
+            PgxpMemory.HasProjection(matrix, 9)) return false;
+
+        var v = At<Vector>(mem, src);
+        var x = At<Vector>(mem, matrix);
+        var y = At<Vector>(mem, matrix + 12);
+        var z = At<Vector>(mem, matrix + 24);
+        var result = new Vector(Mul(v.X,x.X) + Mul(v.Y,y.X) + Mul(v.Z,z.X),
+                                Mul(v.X,x.Y) + Mul(v.Y,y.Y) + Mul(v.Z,z.Y),
+                                Mul(v.X,x.Z) + Mul(v.Y,y.Z) + Mul(v.Z,z.Z));
+        Save(32,16,c.S0); Save(36,17,c.S1); Save(40,18,c.S2);
+        Save(44,19,c.S3); Save(48,20,c.S4); Save(52,31,c.RA);
+        c.A0 = v.Z;
+        c.A1 = z.Z;
+        Scalar((1u << 4) | (1u << 5));
+        Game.fixedmult_Orig(c, mem);
+        c.V1 = result.X;
+        c.A3 = result.Y;
+        c.T0 = result.Z;
+        Scalar((1u << 3) | (1u << 7) | (1u << 8));
+        Write(frame + 16);
+        Write(dst);
+        return true;
+
+        void Save(uint offset, int reg, uint value)
+        {
+            mem.WriteU32(frame + offset, value);
+            if (Pgxp.CpuTracking) PgxpCpu.Sw(reg, frame + offset, value);
+        }
+        void Write(uint address)
+        {
+            mem.WriteU32(address, result.X);
+            mem.WriteU32(address + 4, result.Y);
+            mem.WriteU32(address + 8, result.Z);
+            PgxpCpu.InvalidateMem(address, result.X);
+            PgxpCpu.InvalidateMem(address + 4, result.Y);
+            PgxpCpu.InvalidateMem(address + 8, result.Z);
+        }
+    }
+
     public static bool Advance(CpuContext c, PSMemory mem)
     {
         uint id = c.S2;

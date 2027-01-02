@@ -23,6 +23,12 @@ bool enabled();
 bool driving_guide();
 bool modern_guide(Memory&,u32 screen);
 bool step_preset(Memory&,u32 iterator,bool forward);
+void Restore(Memory&);
+u32 FrontSlider(Memory&,u32 item);
+void FrontChanged(Memory&,u32 previous);
+void RaceChanged(Memory&,u32 address);
+void PauseChoice(Memory&,u32 item,u32 scratch);
+bool Step(Memory&,u32 iterator,bool forward);
 void caption(Memory&,u32 item,u32 screen,u32 index);
 void caption_end(u32 x,u32 width);
 }

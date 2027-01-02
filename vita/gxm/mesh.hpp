@@ -18,8 +18,9 @@ struct Vertex {
 bool initialize(SDL_Renderer *renderer);
 bool road_available();
 bool scene_lighting_available();
+bool daylight_available();
 std::uint32_t* reserve_colors(unsigned count);
-bool begin(bool fresh_depth);
+bool begin(bool fresh_depth,bool transient_depth=false);
 void end();
 void set_scene_winding(bool reversed);
 void set_scene_cull(bool active);

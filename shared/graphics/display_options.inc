@@ -74,6 +74,7 @@ unsigned cycle_distance(const std::array<unsigned,N>& values,unsigned value,int 
     return 100;
 }
 std::string config_path;
+constexpr const char* vibration_keys[]={"shock_effects_1","shock_effects_2","shock_impact_1","shock_impact_2"};
 
 void load_graphics(const char* path){
     config_path=path;
@@ -98,8 +99,10 @@ void load_graphics(const char* path){
             for(const auto& item:upscale_options)
                 if(!std::strcmp(line,item.key)&&value<item.modes.size())display.*item.value=value;
 #endif
-            for(unsigned i=0;i<4;++i)
+            for(unsigned i=0;i<4;++i){
                 if(!std::strcmp(line,race_keys[i]))set_race_value(i,value);
+                if(value<=127&&!std::strcmp(line,vibration_keys[i]))driving.vibration[i]=int(value);
+            }
         }
         if((*v!='1'&&*v!='0')||v[1])continue;
         // Old profiles only had the two classic filters. An explicit UI
@@ -130,6 +133,8 @@ bool save_graphics(){
         if(std::fprintf(f,"%s=%u\n",race_keys[i],race_value(i))<0)ok=false;
     if(std::fprintf(f,"modern_driving=%d\nstart_chase_camera=%d\n",
                     int(driving.modern),int(driving.chase))<0)ok=false;
+    for(unsigned i=0;i<4;++i)
+        if(driving.vibration[i]>=0&&std::fprintf(f,"%s=%d\n",vibration_keys[i],driving.vibration[i])<0)ok=false;
     if(std::fclose(f)!=0||!ok){std::remove(temp.c_str());return false;}
     if(std::rename(temp.c_str(),config_path.c_str())==0)return true;
     // Some SD filesystems require a vacant destination. Preserve the last

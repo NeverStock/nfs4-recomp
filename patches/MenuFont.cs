@@ -16,7 +16,9 @@ internal static class MenuFont
     // bitmap path for symbols and fonts we do not explicitly support.
     internal static int Index(int code, int spaceWidth)
     {
-        int face = spaceWidth switch { 6 => Body, 9 => Title, 3 => Race, _ => -1 };
+        // Name entry uses the larger italic face (5), with its own advances
+        // and baselines but the same letterforms as the race font (3).
+        int face = spaceWidth switch { 6 => Body, 9 => Title, 3 or 5 => Race, _ => -1 };
         if (face < 0 || code < '!' || code > '~') return -1;
         return Design((char)code, face).Path == null ? -1 : face * FaceSize + code - ' ';
     }
@@ -115,6 +117,9 @@ internal static class MenuFont
 
     private static Glyph Label(char c) => c switch
     {
+        // The CLK-GTR label places a 6x3 tile two pixels below the cap line.
+        // Only its first row is ink. The rest is spacing below the hyphen.
+        '-' => new(10, 80, 0, 0, 34, Capital('I')),
         'A' => new(2, 96, 0, 0, 100, Capital('A')),
         'B' => new(9, 81, 0, 0, 100, Capital('B')),
         'C' => new(8, 85, 0, 0, 100, Capital('C')),

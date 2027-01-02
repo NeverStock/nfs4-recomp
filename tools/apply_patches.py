@@ -29,6 +29,41 @@ def edit(lines, addr, old, new, expected, module="nfs4"):
     return f"{name}: {found} x '{old}'"
 
 
+def controller_preferences(lines, log, module):
+    def after(addr, prefix, code):
+        start, end = function_span(lines, addr, module)
+        anchor, = (line for line in lines[start:end] if line.strip().startswith(prefix))
+        body = anchor + "\n#if NFS4_DESKTOP_RENDERER\n        " + code + "\n#endif"
+        log.append(edit(lines, addr, anchor, body, 1, module))
+
+    if module == "front":
+        # Reapply overrides after defaults, after card loads when opening
+        # Controller Setup, and before the race stream copies the levels.
+        for addr, prefix in ((0x80027668, "c.V1 = 0x00000055u;"),
+                             (0x80045AE4, "var mem = (PSMemory)m;"),
+                             (0x8002A7B0, "var mem = (PSMemory)m;")):
+            after(addr, prefix, "Nfs4Port.ControllerSettings.Restore(m);")
+        after(0x80020C54, "L80020CEC: ;",
+              "uint oldLevel = Nfs4Port.ControllerSettings.FrontSlider(m, c.S0);")
+        after(0x80020C54, "nfs4_front.ProcessInput__24tMenuItemLeftRightSlider",
+              "Nfs4Port.ControllerSettings.FrontChanged(m, oldLevel);")
+        return
+
+    after(0x800A8540, "L800A8630: ;", "Nfs4Port.ControllerSettings.RaceChanged(m, c.A0);")
+    for addr, forward, sound in ((0x800A7F24, "true", "L800A7F90"), (0x800A7FB0, "false", "L800A805C")):
+        after(addr, "mem.WriteU32((c.SP + 0x10u), c.RA);",
+              f"if (Nfs4Port.ControllerSettings.Step(m, c.A0, {forward})) goto {sound};")
+
+    # Only the second positioned string is a choice value. The callee
+    # pushes 0x20 bytes, so the same optional label is at SP+0x34 there.
+    after(0x800A82E4, "c.RA = 0x800A8394u;",
+          "Nfs4Port.ControllerSettings.PauseChoice(m, c.S1, c.SP + 0x14u);")
+    after(0x800A7BA8, "nfs4_nfs4.TextSys_Word__Fi(c, m);",
+          "if (mem.ReadU32(c.SP + 0x1Cu) == 0x800A8394u && mem.ReadU8(c.SP + 0x34u) != 0) c.V0 = c.SP + 0x34u;")
+    after(0x800A82E4, "nfs4_nfs4.TextSys_Word__Fi(c, m);",
+          "if (mem.ReadU8(c.SP + 0x14u) != 0) c.V0 = c.SP + 0x14u;")
+
+
 def desktop_driving(lines, log):
     # Some reads advance S2 before invoking the device. Remember the slot
     # at the load, then substitute only the sampled value after dispatch.
@@ -82,7 +117,30 @@ def desktop_parity_hooks(lines, log):
                "        RecompOne.Runtime.Pgxp.PgxpCpu.Invalidate(2);")
 
 
+def vehicle_transforms(lines, log):
+    # Preserve the entire original call for console translation and mod hooks.
+    start, end = function_span(lines, 0x800B0868, "nfs4")
+    if any("DesktopVehicles.PartTransform(" in s for s in lines[start:end]):
+        return
+    slots = []
+    for name in ("transform", "fixedmult"):
+        head = next(i for i, s in enumerate(lines) if f"public static void {name}(" in s)
+        entry = next(s for s in lines[head:head+6] if "var hook = __HookSlots[" in s)
+        slots.append(int(entry.split("[")[1].split("]")[0]))
+    call = "        nfs4_nfs4.transform(c, m);"
+    for ra in ("0x800B15CCu", "0x800B1638u"):
+        i, = [j + 1 for j in range(start, end) if f"c.RA = {ra};" in lines[j]]
+        if lines[i] != call:
+            sys.exit("Vehicle part transform changed")
+        lines[i:i] = ["#if NFS4_DESKTOP_RENDERER",
+                      f"        if (__HookSlots[{slots[0]}] != null || __HookSlots[{slots[1]}] != null ||",
+                      "            !Nfs4Port.DesktopVehicles.Accepted(Nfs4Port.DesktopVehicles.PartTransform(c, mem), \"PartTransform\"))",
+                      "#else", "#endif"]
+    log.append("0x800B0868: desktop vehicle part transforms")
+
+
 def desktop_race_hooks(lines, log):
+    vehicle_transforms(lines, log)
     for addr, anchor, call, after in (
         (0x800AFBC4, "L800AFD10: ;", "SelectRivalModel(c, m)", True),
         (0x800B38C0, "nfs4_nfs4.R3DCar_InsertCarFacetZ__FP8Car_tObjP13DRender_tView(c, m);",
@@ -1232,6 +1290,7 @@ def main():
     native_hud_speed(lines, log)
     native_hud_views(lines, log)
     native_hud_elements(lines, log)
+    controller_preferences(lines, log, "nfs4")
     native_effects(lines, log)
     hook = "        L800C4434: ;"
     log.append(edit(lines, 0x800C4034, hook, hook +
@@ -1289,6 +1348,7 @@ def main():
     GEN.write_text(lan_hooks.apply(simulation), encoding="utf-8")
     front = GEN.with_name("front.cs")
     lines = front.read_text(encoding="utf-8").split("\n")
+    controller_preferences(lines, log, "front")
     menu_load_polls(lines, "front", log)
     prepare_menu_loop(lines, 0x800143C8, "front")
     # A menu frame may contain a live model and its reflection among ordinary UI tiles.

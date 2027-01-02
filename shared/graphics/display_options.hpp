@@ -23,6 +23,7 @@ inline DisplayOptions display;
 // Leave the original control presets and per-player camera data intact.
 struct DrivingOptions {
     bool modern=false,chase=false;
+    int vibration[4]={-1,-1,-1,-1}; // Effects P1/P2, Impact P1/P2. -1 keeps the game setting.
 };
 inline DrivingOptions driving;
 void save_driving();

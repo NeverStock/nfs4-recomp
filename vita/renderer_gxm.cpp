@@ -4,6 +4,7 @@
 #include <SDL.h>
 #ifdef __vita__
 #include <psp2/display.h>
+#include <psp2/power.h>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
 #endif
@@ -44,6 +45,7 @@
 #include "gxm/mesh.hpp"
 #ifdef NFS4_DIRECT_GXM
 #include "gxm/wheel_clip.hpp"
+#include "gxm/daylight.hpp"
 #include "opaque_pages.hpp"
 #include "race_scene_render.hpp"
 #endif
@@ -60,6 +62,9 @@
 #include "gxm/frame_probe.hpp"
 #endif
 namespace nfs4vita {
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM) && defined(NFS4_DIRECT_DRAWS)
+void finish_race_camera(bool complete);
+#endif
 namespace {
 using mesh::Sampling;
 const auto& prefs=nfs4::graphics::display;
@@ -159,7 +164,8 @@ void check(bool ok,const char *what){if(!ok){log_line("%s: %.170s",what,SDL_GetE
 bool intersects(Rect a,Rect b){return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;}
 using nfs4::graphics::CommandRules;
 bool same(Rect a,Rect b){return CommandRules::SameClip(a.x,a.y,a.w,a.h,b.x,b.y,b.w,b.h);}
-bool submit_geometry(bool keep_mesh_open=false);
+bool camera_start=false;
+bool submit_geometry(bool keep_mesh_open=false,bool transient_depth=false);
 void target(SDL_Texture *img){
     if(img!=bound){ScopedPhase timing(Phase::Target);submit_geometry();check(SDL_SetRenderTarget(gpu,img)==0,"GXM render target");bound=img;have_clip=false;SDL_RenderSetClipRect(gpu,nullptr);}
 }
@@ -823,7 +829,12 @@ bool upload_grouped_stream(){
     return true;
 }
 #endif
-bool submit_geometry(bool keep_mesh_open){
+bool submit_geometry(bool keep_mesh_open,bool transient_depth){
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM) && defined(NFS4_DIRECT_DRAWS)
+    // A target change, atlas retirement or other barrier during capture
+    // needs the original order and a depth store for later effects.
+    finish_race_camera(false);
+#endif
 #if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
     front_profile::Timer front_timer(front_profile::submit_us);
 #endif
@@ -836,6 +847,7 @@ bool submit_geometry(bool keep_mesh_open){
         if(batch.depth||batch.owner||!batch.mesh){keep_mesh_open=false;break;}
 #endif
 #ifdef NFS4_DIRECT_GXM
+    transient_depth=transient_depth&&keep_mesh_open;
     bool direct=camera_open;
     camera_open=false;
     bool first_mesh=true;
@@ -865,7 +877,7 @@ bool submit_geometry(bool keep_mesh_open){
 #ifdef __vita__
                     if(profile_gpu)mesh::finish_sampling();
 #endif
-                    check(destination&&mesh::begin(destination->fresh_depth),"GXM mesh scene");
+                    check(destination&&mesh::begin(destination->fresh_depth,transient_depth),"GXM mesh scene");
                     ++mesh_passes;
                     destination->fresh_depth=false;direct=true;
                 }
@@ -1249,6 +1261,9 @@ struct GxmSceneBackend : SceneLighting {
     using Texture=SDL_Texture*;
     struct Buffers : LightingSource {
         mesh::ResidentBuffer vertex_buffer,index_buffer;
+#ifdef NFS4_INDEPENDENT_SIM
+        mesh::ResidentDaylight daylight;
+#endif
         // GXM geometry lives in USER_RW_UNCACHE. Keep the original indexed
         // data for wheels in normal RAM for CPU clipping. Unclipped draws
         // continue using the resident buffers directly.
@@ -1309,6 +1324,18 @@ struct GxmSceneBackend : SceneLighting {
         void illuminate()const{shade(source,count,basis,colors,pose);}
         void submit(bool ready){
             mesh::set_scene_cull(!two_sided);
+#ifdef NFS4_INDEPENDENT_SIM
+            if(resident_day){
+                // Per-instance overrides still use the current view's colour.
+                // Keep the same 128-neutral fragment program for both streams.
+                const auto* tint=pose.light<0?nullptr:
+                    car_colors(modulate_light(sealed_light->palette[pose.light]),count);
+                check(mesh::draw_layers(texture,nullptr,index_count,mode,true,write_depth,0,false,
+                                        cutout,-1,basis.data(),{indices,count,true,vertices,false,tint},
+                                        scene_filter(),true),"GXM daylight terrain");
+                return;
+            }
+#endif
             auto submit_layer=[&](Texture image,const u32* src,bool first){
                 auto* dst=mesh::reserve_colors(count);
                 check(dst!=nullptr,"GXM terrain colours");
@@ -1419,7 +1446,21 @@ struct GxmSceneBackend : SceneLighting {
         // Preserve its range indices for the remaining visible batches.
         if(collecting&&preview_pending)jobs.emplace_back();
     }
-    static void begin_terrain(){
+    static inline bool resident_day=false;
+    static void begin_terrain(const Buffers& terrain){
+#ifdef NFS4_INDEPENDENT_SIM
+        // Verify again after the game has finished building this view.
+        // A queued preview must still be joined before reusing its storage.
+        resident_day=!preview_pending&&sealed_light&&terrain.daylight.matches(*sealed_light);
+        if(full_race_test()){
+            static unsigned views=0,hits=0;
+            hits+=resident_day;
+            if(++views%600==0){
+                log_line("Resident daylight views %u of 600",hits);
+                hits=0;
+            }
+        }
+#endif
         for(auto& s:tints)s={};
         tint_next=0;
         if(race_test_enabled()){
@@ -1452,7 +1493,7 @@ struct GxmSceneBackend : SceneLighting {
         collecting=false;
         if(preview_pending)return;
         split=unsigned(jobs.size());
-        if(!light_worker||total_vertices<512)return;
+        if(resident_day||!light_worker||total_vertices<512)return;
         unsigned prefix=0,vertices=0;
         while(vertices<total_vertices/5&&prefix<jobs.size())vertices+=jobs[prefix++].count;
         if(prefix==jobs.size()||!ensure_staging(total_vertices-vertices))return;
@@ -1622,9 +1663,64 @@ bool graphics_traffic_visible(unsigned displayed){
     return seen&&displayed+1>=seen&&displayed<=seen+1;
 }
 #endif
+#if defined(NFS4_INDEPENDENT_SIM) && defined(NFS4_DIRECT_DRAWS)
+// The render worker owns the sealed view until submit_view returns. Keep
+// the background separate while preparing post-camera geometry. Draining
+// the vertex worker before both swaps protects its output pointers.
+namespace {
+struct CameraStage {
+    Memory* memory=nullptr;
+    int view=0;
+    unsigned effects=0,triangles=0;
+    bool transient=false;
+    PreparedBlock background;
+    std::deque<RoadUniform> matrices;
+    void exchange(){
+        preparation.drain();
+        background.batches.swap(batches);
+        background.vertices.swap(mesh_vertices);
+        matrices.swap(road_uniforms);
+    }
+} camera_stage;
+}
+bool stage_race_camera(int view,Memory& m,unsigned effects,unsigned triangles){
+    auto& s=camera_stage;
+    if(!bound||camera_open||!vertices.empty()||!race_effects.empty()||
+       !race_renderer.loaded()||!mesh_available||camera_start||
+       (scene==420&&race_test_enabled()&&!full_race_test()))return false;
+    s.exchange();
+    s.memory=&m;s.view=view;s.effects=effects;s.triangles=triangles;
+    return true;
+}
+void finish_race_camera(bool complete){
+    auto& s=camera_stage;
+    if(!s.memory)return;
+    auto* memory=s.memory;
+    s.memory=nullptr;
+    s.exchange();
+    s.transient=complete&&vertices.empty();
+    submit_race_scene(s.view,*memory,s.effects,s.triangles);
+    s.transient=false;
+    // A view without resident geometry can leave its background pending.
+    if(!batches.empty())submit_geometry();
+    s.exchange();
+}
+#endif
 void draw_race_scene(int,Memory& m,const RaceSceneFrame& frame){
 #ifdef NFS4_DIRECT_GXM
     if(!race_renderer.loaded()||!bound)return;
+    bool transient=false;
+#if defined(NFS4_INDEPENDENT_SIM) && defined(NFS4_DIRECT_DRAWS)
+    transient=camera_stage.transient;
+    if(full_race_test()){
+        static unsigned views=0,local=0;
+        local+=transient;
+        if(++views%600==0){
+            log_line("Transient depth cameras %u of 600",local);
+            local=0;
+        }
+    }
+#endif
     auto destination=std::find_if(std::begin(targets),std::end(targets),[](const auto& target){return target.image==bound;});
     if(destination==std::end(targets))return;
 #if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
@@ -1655,8 +1751,8 @@ void draw_race_scene(int,Memory& m,const RaceSceneFrame& frame){
         }
         // Another camera can reuse this colour target during the same scene.
         // Only the full-screen resident pass starts with fresh depth/stencil.
-        if(!submit_geometry(destination->fresh_depth&&!capture)){
-            check(mesh::begin(true),"GXM race scene begin");
+        if(!submit_geometry(destination->fresh_depth&&!capture,transient)){
+            check(mesh::begin(true,transient),"GXM race scene begin");
             ++mesh_passes;
         }
         mesh::set_scene_winding(frame.reverse_winding);
@@ -1755,7 +1851,6 @@ void graphics_view(int x,int y,int w,int h,bool movie){
     display={x,y,w,h};video24=movie;if(movie||!gpu)return;
     graphics_target(x,y,w,h);
 }
-static bool camera_start=false;
 void graphics_begin_camera(){camera_start=true;}
 #if defined(__vita__) && defined(NFS4_DIRECT_DRAWS)
 void graphics_finish_camera_draws(){
@@ -2446,6 +2541,13 @@ static void display_surface(Target* t,u32* capture){
         if(!interval)interval=now;
         if(now-interval>=5000000){
             log_line("Race %.3f s: %u distinct native scenes, %u presents, %u GXM / %u guest primitives",double(now-interval)/1000000,rendered,presented,submitted,guest_count);
+#ifdef __vita__
+            // A system profile can change during play. Pair the observed
+            // clocks with each race window instead of assuming boot values.
+            log_line("Race clocks MHz: CPU %d GPU %d bus %d crossbar %d scene %u",
+                     scePowerGetArmClockFrequency(),scePowerGetGpuClockFrequency(),
+                     scePowerGetBusClockFrequency(),scePowerGetGpuXbarClockFrequency(),last_scene);
+#endif
 #ifdef NFS4_DIRECT_GXM
             log_line("Weighted road draws %u",road_draws);
             log_line("Direct road quads %u",direct_road_draws);

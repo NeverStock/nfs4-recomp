@@ -1,6 +1,6 @@
 #include "race_scene_render.hpp"
 #include "vehicle_source.hpp"
-#include "../shared/graphics/track_lighting.hpp"
+#include "../shared/graphics/view_daylight.hpp"
 #include <cstddef>
 #include <cstdarg>
 #include <cstdio>
@@ -30,6 +30,7 @@ Callbacks callbacks{};
 const u16* vram_words=nullptr;
 std::array<TrackLighting,2> lights;
 const TrackLighting* current_light=nullptr;
+nfs4::graphics::ViewDaylight view_daylight;
 const scene_geometry::SceneMemory* current_memory=nullptr;
 
 // Packed per-frame shader offsets. The track owns the animation records.
@@ -82,11 +83,16 @@ struct DesktopSceneBackend {
         const int flags=(two_sided?1:0)|(cutout?2:0)|(write_depth?4:0);
         static std::vector<u32> colors;
         colors.resize(vertices);
-        for(unsigned i=0;i<vertices;++i){
-            const auto& v=buffers.vertices[first_vertex+i];
-            const float z=basis[3]*v.x+basis[7]*v.y+basis[11]*v.z+basis[15];
-            const u32 rgb=current_light->sample(*current_memory,instance.origin,v,instance.light,z,instance.axes);
+        const auto points=buffers.vertices.cbegin()+first_vertex;
+        const auto store=[](unsigned i,const mesh::Vertex& v,u32 rgb){
             colors[i]=(rgb&0xffffffu)|(u32(scroll_offsets[v.color>>16])<<24);
+        };
+        if(!view_daylight.shade(*current_light,points,vertices,instance.light,basis,store)){
+            for(unsigned i=0;i<vertices;++i){
+                const auto& v=points[i];
+                const float z=basis[3]*v.x+basis[7]*v.y+basis[11]*v.z+basis[15];
+                store(i,v,current_light->sample(*current_memory,instance.origin,v,instance.light,z,instance.axes));
+            }
         }
         callbacks.draw(texture,buffers.handle,first_vertex,first_index,count,flags,blend,basis.data(),
                        colors.data(),vertices,current_light->near_depth,graded?current_light->scale:0.f);
@@ -260,6 +266,7 @@ EXPORT void nfs4_scene_draw_slot(const u8* ram,unsigned size,const u16* vram,int
     vram_words=vram;
     current_light=&lights[slot];
     current_memory=&memory;
+    view_daylight.begin(*current_light,memory);
     const auto& scroll_windows=renderer->scrolls();
     for(unsigned i=0;i<scroll_windows.size();++i)scroll_offsets[i+1]=scroll_windows[i].sample(memory);
     if(!scroll_windows.empty()&&frame_number%120==0)

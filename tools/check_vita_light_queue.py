@@ -32,7 +32,7 @@ struct RoadBasis {struct Point {float x,y,z;};};
 constexpr int W=960,H=544;
 SDL_Texture white,*solid_white=&white,*bound=&white;
 unsigned scene=5,stamp=7,submitted=0;
-bool camera_start=false,mesh_available=true,hud=false,effect=false;
+bool mesh_available=true,hud=false,effect=false;
 bool drawing_hud(){return hud;}
 bool race_scene_effect_packet(u32){return effect;}
 float white_uv=.5f/2048;

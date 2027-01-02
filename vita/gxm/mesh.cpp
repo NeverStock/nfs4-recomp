@@ -46,6 +46,7 @@ SceGxmFragmentProgram *covered_depth=nullptr,*subtract=nullptr;
 const SceGxmProgramParameter *coverage_cut=nullptr,*coverage_tint=nullptr;
 bool use_coverage=false;
 bool use_covered_light=true;
+bool use_daylight=false;
 SceGxmShaderPatcherId program_id{};
 int width=0,height=0;
 bool use_owners=true;
@@ -79,14 +80,17 @@ int allocate_geometry(unsigned bytes,void*& buffer){
     return block;
 }
 }
-bool begin(bool fresh_depth){
+bool begin(bool fresh_depth,bool transient_depth){
     if(!renderer||!renderer->target||SDL_RenderFlush(renderer)<0)return false;
     auto *target=texture_data(renderer->target);
     auto *surface=&target->tex->gxm_depthstencil;
     sceGxmDepthStencilSurfaceSetBackgroundDepth(surface,1.0f);
     sceGxmDepthStencilSurfaceSetBackgroundStencil(surface,0);
     sceGxmDepthStencilSurfaceSetForceLoadMode(surface,fresh_depth?SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED:SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
-    sceGxmDepthStencilSurfaceSetForceStoreMode(surface,SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+    // Transient cameras still perform all depth and stencil tests on tile.
+    // Subsequent passes never load their results from main memory.
+    sceGxmDepthStencilSurfaceSetForceStoreMode(surface,fresh_depth&&transient_depth?
+        SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED:SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
     StartDrawing(renderer);
     bound_cull=SCE_GXM_CULL_NONE;
     view_cull=scene_cull;
@@ -187,6 +191,7 @@ void end(){
 }
 bool road_available(){return road_program!=nullptr;}
 bool scene_lighting_available(){return road_program&&lit_program&&surface_program;}
+bool daylight_available(){return use_daylight;}
 Surface* reserve_surface(unsigned count){
     if(!count||count>65535)return nullptr;
     return static_cast<Surface*>(pool_memalign(driver,count*sizeof(Surface),4));
@@ -260,10 +265,15 @@ bool draw_layers(SDL_Texture *texture,const Vertex *v,unsigned count,int blend,b
     if(aux&&aux!=bound_aux){sceGxmSetVertexStream(ctx,1,aux);bound_aux=aux;}
     auto stencil=[&](SceGxmStencilFunc test,unsigned id,bool write){
         const int rule=int(test)*2+int(write);
-        if(rule==stencil_rule&&int(id)==stencil_value)return;
-        stencil_rule=rule;stencil_value=id;
+        // The stencil reference and operations are independent GXM states.
+        // Switching between road and car masks often changes only the ID.
+        if(int(id)!=stencil_value){
+            sceGxmSetFrontStencilRef(ctx,id);sceGxmSetBackStencilRef(ctx,id);
+            stencil_value=id;
+        }
+        if(rule==stencil_rule)return;
+        stencil_rule=rule;
         auto op=write?SCE_GXM_STENCIL_OP_REPLACE:SCE_GXM_STENCIL_OP_KEEP;
-        sceGxmSetFrontStencilRef(ctx,id);sceGxmSetBackStencilRef(ctx,id);
         sceGxmSetFrontStencilFunc(ctx,test,SCE_GXM_STENCIL_OP_KEEP,SCE_GXM_STENCIL_OP_KEEP,op,255,255);
         sceGxmSetBackStencilFunc(ctx,test,SCE_GXM_STENCIL_OP_KEEP,SCE_GXM_STENCIL_OP_KEEP,op,255,255);
     };
@@ -273,11 +283,17 @@ bool draw_layers(SDL_Texture *texture,const Vertex *v,unsigned count,int blend,b
         const bool covered=test&&indexed.covered_light&&use_coverage&&use_covered_light;
         const int state=int(covered)*4+int(test)*2+int(write);
         if(depth_state==state)return;
+        // The first draw after SDL must always set both states. Coverage
+        // and colour passes normally toggle only depth writes.
+        if(depth_state<0||(depth_state&6)!=(state&6)){
+            auto func=covered?SCE_GXM_DEPTH_FUNC_EQUAL:test?SCE_GXM_DEPTH_FUNC_LESS_EQUAL:SCE_GXM_DEPTH_FUNC_ALWAYS;
+            sceGxmSetFrontDepthFunc(ctx,func);sceGxmSetBackDepthFunc(ctx,func);
+        }
+        if(depth_state<0||(depth_state&1)!=int(write)){
+            auto mode=write?SCE_GXM_DEPTH_WRITE_ENABLED:SCE_GXM_DEPTH_WRITE_DISABLED;
+            sceGxmSetFrontDepthWriteEnable(ctx,mode);sceGxmSetBackDepthWriteEnable(ctx,mode);
+        }
         depth_state=state;
-        auto func=covered?SCE_GXM_DEPTH_FUNC_EQUAL:test?SCE_GXM_DEPTH_FUNC_LESS_EQUAL:SCE_GXM_DEPTH_FUNC_ALWAYS;
-        auto mode=write?SCE_GXM_DEPTH_WRITE_ENABLED:SCE_GXM_DEPTH_WRITE_DISABLED;
-        sceGxmSetFrontDepthFunc(ctx,func);sceGxmSetBackDepthFunc(ctx,func);
-        sceGxmSetFrontDepthWriteEnable(ctx,mode);sceGxmSetBackDepthWriteEnable(ctx,mode);
     };
     auto issue=[&](){return sceGxmDraw(ctx,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,
                                       draw_indices,count)>=0;};
@@ -512,7 +528,8 @@ bool initialize(SDL_Renderer *gpu){
             const auto resident_projection=scene_geometry::clip_basis(camera_space,{2,.5f,0,0,1,8192});
             const int sample_xy[][2]={{9,17},{28,8},{47,24},{57,12}};
             bool passed=true,resident_passed=false;
-            for(int pass=0;pass<8;++pass){
+            use_daylight=false;
+            for(int pass=0;pass<9;++pass){
                 SDL_SetRenderDrawColor(renderer,0,0,0,255);SDL_RenderClear(renderer);
                 Vertex probe[6],corners[4];IndexedDraw indexed{};
                 ResidentBuffer resident_vertices,resident_indices;
@@ -522,7 +539,7 @@ bool initialize(SDL_Renderer *gpu){
                     probe[i]={clip[k][0],clip[k][1],clip[k][2],clip[k][3],
                         float(k==1||k==2),.5f,k==1?0xff80afffu:0xfff0ffb0u};
                     if(pass&&pass!=5){probe[i].x=float(k==0);probe[i].y=float(k==1);probe[i].z=float(k==2);probe[i].w=float(8*k);}
-                    if(pass==3||pass==4||pass==7){
+                    if(pass==3||pass==4||pass>=7){
                         probe[i].x=128*clip[k][0];probe[i].y=512*clip[k][1];probe[i].z=256*clip[k][3];
                     }
                     corners[k]=probe[i];
@@ -533,13 +550,17 @@ bool initialize(SDL_Renderer *gpu){
                     // A stale vertex layout must not pass the lighting test
                     // by reading baked colours from the resident buffer.
                     if(pass==7)for(auto& point:patch.vertices)point.color=0xff000000;
+                    // Exercise the same modulation with packed resident
+                    // colours and no second vertex stream.
+                    if(pass==8)for(auto& point:patch.vertices)
+                        point.color=0xff000000u|((point.color&0xfefefeu)>>1);
                     patch.indices={0,1,3,3,1,2};
                     patch.batches={{0,0,0,3,0,3},{0,0,0,4,0,6}};
                     scene_geometry::ResidentMeshData slab;
                     slab.append(patch);
                     if(!resident_vertices.upload(slab.vertices.data(),slab.vertices.size()*sizeof(Vertex))||
                        !resident_indices.upload(slab.indices.data(),slab.indices.size()*sizeof(std::uint16_t))){
-                        resident_passed=false;
+                        if(pass<8)resident_passed=false;
                         break;
                     }
                     const auto& batch=slab.batches.back();
@@ -548,7 +569,7 @@ bool initialize(SDL_Renderer *gpu){
                 }
                 if(!begin(true)){
                     if(pass<6)passed=false;
-                    else resident_passed=false;
+                    else if(pass<8)resident_passed=false;
                     break;
                 }
                 if(pass>=2&&pass<=4){
@@ -559,7 +580,7 @@ bool initialize(SDL_Renderer *gpu){
                     else passed=false;
                 }
                 const float* matrix=pass==3||pass==4?camera_projection:(pass==1||pass==2||pass==6?basis:nullptr);
-                if(pass==7)matrix=resident_projection.data();
+                if(pass>=7)matrix=resident_projection.data();
                 if(pass==7){
                     auto* colors=reserve_colors(4);
                     // Half RGB must reproduce the original sloping patch. Alpha is unchanged.
@@ -576,7 +597,8 @@ bool initialize(SDL_Renderer *gpu){
                     else passed=false;
                     vertices=nullptr;
                 }
-                bool matched=draw_layers(test,vertices,6,SDL_BLENDMODE_NONE,true,true,0,false,false,offset,matrix,indexed);
+                bool matched=draw_layers(test,vertices,6,SDL_BLENDMODE_NONE,true,true,0,false,false,offset,matrix,indexed,
+                                         Sampling::Default,pass==8);
                 if(pass==7&&matched&&use_owners){
                     // A closer black decal must leave the car samples intact.
                     Vertex overlay[6];
@@ -595,8 +617,10 @@ bool initialize(SDL_Renderer *gpu){
                 }
                 if(pass==6)resident_passed=matched;
                 else if(pass==7)resident_passed&=matched;
+                else if(pass==8)use_daylight=matched;
                 else passed&=matched;
             }
+            log_line("Resident daylight probe %s",use_daylight?"passed":"using dynamic colours");
             log_line("Resident scene buffers probe %s",resident_passed?"passed":"unavailable");
             if(!resident_passed)lit_program=nullptr;
             if(!passed)road_program=nullptr;

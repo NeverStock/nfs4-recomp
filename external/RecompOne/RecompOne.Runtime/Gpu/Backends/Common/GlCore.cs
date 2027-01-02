@@ -294,8 +294,8 @@ public sealed partial class GlCore : IGpuBackend
             _clsVersion = GpuHle.ViewVersion;
             _clsResult = ClassifySlow();
         }
-        // The first draw into an uploaded page can add subpixel detail.
-        if (_clsResult != null) _clsResult.UploadOnly = false;
+        // A draw can introduce subpixel detail. DrawRect recognizes full clears.
+        if (_clsResult != null) _clsResult.BitmapOnly = false;
         return _clsResult;
     }
 
@@ -434,7 +434,7 @@ public sealed partial class GlCore : IGpuBackend
             // its caption and progress bar in small strips. A VRAM copy,
             // unlike those uploads, may carry high-resolution geometry.
             if (rt.Covers(x, y, x + w - 1, y + h - 1)) rt.SceneAaPending = false;
-            rt.UploadOnly = upload && (rt.UploadOnly || rt.Covers(x, y, x + w - 1, y + h - 1));
+            rt.BitmapOnly = upload && (rt.BitmapOnly || rt.Covers(x, y, x + w - 1, y + h - 1));
             SyncRtFromVram(rt, x, y, w, h);
         }
     }
@@ -912,6 +912,14 @@ public sealed partial class GlCore : IGpuBackend
     {
         ResolveReplacement(f, r.U, r.V, r.U + Math.Max(0, r.W - 1), r.V + Math.Max(0, r.H - 1));
         Begin(f, 6, screenTile: true);
+        // Boot clears the page with a solid rectangle, then uploads just
+        // the LOADING strip. Like a full image upload, this leaves no
+        // detail between logical pixels. The next draw resets the flag.
+        if (!f.Textured && !f.SemiTrans && !f.UseImage && !_env.CheckMask && !_env.FitHud &&
+            _kTarget is { Margin: 0, MenuModelFrame: false } page &&
+            page.Covers(_env.ClipX0, _env.ClipY0, _env.ClipX1, _env.ClipY1) &&
+            r.X == page.X && r.Y == page.Y && r.W == page.W && r.H == page.H)
+            page.BitmapOnly = true;
         if (!_legacy && f.LightKey != 0 && !f.Textured && r.W == 1 && r.H == 1)
         {
             // Pad by half a pixel on each edge. The shader integrates the
@@ -1049,7 +1057,7 @@ public sealed partial class GlCore : IGpuBackend
                 _upscale?.InvalidatePage(rt, full: true);
                 FillRtFull(rt, color15);
                 rt.MenuModelFrame = false;
-                rt.UploadOnly = false;
+                rt.BitmapOnly = true;
                 rt.Dirty = false;
                 rt.LastDrawFrame = _frame;
             }
@@ -1687,7 +1695,7 @@ public sealed partial class GlCore : IGpuBackend
         // Resolve uploaded bitmaps at their logical size so the final linear
         // sampler blends adjacent pixels, not repeated copies of one pixel.
         // Keep the full internal resolution for drawn HD menus and race HUDs.
-        bool smoothBitmap = SmoothInterface && src is { UploadOnly: true };
+        bool smoothBitmap = SmoothInterface && src is { BitmapOnly: true };
         bool preserveGeometry = race || (src != null && !smoothBitmap &&
             (!Display.AdaptiveCamera || src.MenuModelFrame || (SmoothInterface && HdInterface)));
         var presentScale = !rgb24 && preserveGeometry ? GlVram.Scale : 1;

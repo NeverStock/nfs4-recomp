@@ -130,6 +130,8 @@ def analyse(text, slot):
                   worst_window=min(w['fps'] for w in windows),
                   peak_main_ms=max(main), windows=windows,
                   paced_60=regular and 59.5 <= fps <= 60.5 and skipped == same == 0 and end-start == n)
+    from frame_trace import race_clocks
+    report.update(race_clocks(text))
     return report
 
 

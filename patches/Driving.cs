@@ -23,15 +23,10 @@ internal static class HighStakesSettings
 
     private static void Save(string key, bool value)
     {
-        GpuJobs.Run(() =>
+        ControllerSettings.Save(key, () =>
         {
             ConfigManager.View.SetBool(key, value);
             if (key == UnlockKey) UnlockAll = value;
-            try { ConfigManager.SaveView(PanelManager.Panels); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                Console.Error.WriteLine($"[Game Options] Could not save {key}: {e.Message}");
-            }
         });
     }
 

@@ -6,6 +6,22 @@ import frame_trace as trace
 
 
 class FrameTraceTests(unittest.TestCase):
+    def test_in_race_clocks(self):
+        boot = 'Game clocks MHz: CPU 500 GPU 222 bus 222 crossbar 166\n'
+        line = 'Race 5.006 s: 291 distinct native scenes, 291 presents, 189 GXM / 0 guest primitives\n'
+        low = 'Race clocks MHz: CPU 333 GPU 166 bus 166 crossbar 111 scene 291\n'
+        self.assertEqual(trace.race_clocks(boot+line), {})
+        report = trace.race_clocks(boot+line+low)
+        self.assertEqual(report['cpu_mhz'], 333)
+        self.assertEqual(report['gpu_mhz'], 166)
+        change = low.replace('333', '444').replace('291', '590')
+        report = trace.race_clocks(boot+line+low+line+change)
+        self.assertIsNone(report['cpu_mhz'])
+        self.assertEqual([s['scene'] for s in report['clock_samples']], [291, 590])
+        for bad in ('', low.replace('333', '-1'), low.replace('166', '0')):
+            with self.assertRaises(ValueError):
+                trace.race_clocks(boot+line+low+line+bad)
+
     def test_compatible_layouts(self):
         for width, expected in ((19, ()), (24, trace.STAGES), (27, trace.DETAILS)):
             with self.subTest(width=width):
@@ -22,6 +38,18 @@ class FrameTraceTests(unittest.TestCase):
                 self.assertNotIn('skid_quads', result['us'])
                 self.assertEqual(result['ticks'], row.get('steps'))
                 self.assertEqual(result['skid_quads'], row.get('skid_quads'))
+
+    def test_frame_age_and_cadence_are_independent(self):
+        for fmt in (trace.BASE_ROW, trace.SIM_ROW, trace.ROW):
+            with self.subTest(row_size=fmt.size):
+                a, b = trace.unpack(bytes(2 * fmt.size), 2)
+                a = a._replace(returned=0xfffffff0, flipped=0xfffffffa)
+                b = b._replace(begin=0xffffff00, enqueue=4, returned=9, flipped=14)
+                row = trace.interval(a, b)
+                self.assertEqual(row['producer'], 20)
+                self.assertEqual(row['flip_age'], 270)
+                self.assertEqual(row['flip'], 20)
+                self.assertEqual(trace.summary([row])['us']['flip_age']['p95'], 270)
 
     def test_wrap_and_units(self):
         first = [1]*19 + [0xfffffffb]*8

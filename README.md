@@ -41,6 +41,7 @@ For maintainers, see [release preparation and update signing](packaging/RELEASE.
 ## Controller vibration
 
 The game sends its original effects to compatible controllers during races and in the controller setup preview.
+The game remembers **Effects** and **Impact** separately for each player, including changes made in the pause menu. Setting a slider to zero disables that effect. Preferences are stored in `interface.ini` on desktop and `graphics.cfg` on handhelds.
 
 - Windows, Linux and macOS use SDL rumble for each assigned gamepad.
 - Nintendo Switch uses both Joy-Con in handheld or paired mode, or a Pro Controller. Enable controller vibration in System Settings.
@@ -239,17 +240,15 @@ start the game from. F11 toggles fullscreen.
 
 Open **Game Options → Display**. Select a row with Up and Down. Left and Right apply and save changes immediately. Fullscreen refresh rates depend on the selected resolution. Windowed mode follows the desktop. Monitor and refresh choices appear when alternatives are available. Open **Race HUD** for the original speedometer, map and race information settings. Use Backspace to return.
 
-On Windows, Linux and macOS, **Game Options → Display → Modern UI** switches between two styles during play.
-Turn it **OFF** to restore the original bitmap graphics, button symbols and animated controller.
-Turn it **ON** (default) for device-specific prompts and static controller diagrams.
-Each style remembers its own **Smooth UI** setting. The classic style offers **ON** and **OFF**. The modern style adds **HD**.
-When the display page is full, **UI Style** combines both settings in one row. Choose **Classic**, **Classic Smooth**, **Modern**, **Modern Smooth** or **Modern HD**.
+On every platform, **UI Style** comes first under **Game Options → Display**. Platform-specific display settings follow. Open **Race Graphics** for upscaling where available, then antialiasing, draw distance, fog distance, rival models and Race HUD.
 
-| Mode | Interface rendering |
+| UI Style | Interface rendering |
 | --- | --- |
-| **HD** (default) | Uses fitted outlines for text and edge-aware filtering for magnified menu and HUD sprites. |
-| **ON** | Smooths the original bitmap text and graphics. |
-| **OFF** | Uses point sampling for aligned interface sprites. |
+| **Classic** | Original bitmap graphics, button symbols and animated controller. |
+| **Classic Smooth** | Classic with filtered bitmap graphics. |
+| **Modern** | Device-specific prompts and static controller diagrams with point-sampled sprites. |
+| **Modern Smooth** | Modern with filtered bitmap graphics. |
+| **Modern HD** (default) | Modern with fitted text outlines and edge-aware filtering for menu and HUD sprites. |
 
 HD draws Latin letters and numbers from three sets of outlines fitted to the menu labels, titles and race font.
 The game controls spacing, placement and colors. HD also redraws menu arrows, scroll controls, panel borders, selection markers and audio sliders.
@@ -263,7 +262,7 @@ HD also covers the pause menu, race results, warning symbols, replay camera cont
 With race upscaling enabled, the renderer keeps the HUD separate from the moving scene where supported.
 It composites text and translucent panels after upscaling, including on MetalFX generated frames.
 Custom texture and palette packs keep their own sampling path.
-Existing profiles with smoothing disabled stay on **OFF**.
+Existing profiles with smoothing disabled keep the unfiltered version of their selected interface.
 
 On [PS Vita](vita/README.md#display) and [Nintendo Switch](switch/README.md#display), open **Game Options → Display → UI Style**. Choose **Modern HD** for sharper menu text, arrows, dialogs, gauges, track maps, radar and replay controls.
 **Modern** and **Modern Smooth** also show platform-specific button prompts and a static controller diagram. **Classic** and **Classic Smooth** keep the original graphics and controller animation.
@@ -358,16 +357,16 @@ The layout follows the physical button positions. Analog triggers provide propor
 
 When driving a police car, hold the police menu button and use **Shift down** to request backup, **Handbrake** for a roadblock or **Change camera** for a spike belt. The triggers remain active while the menu is open.
 
-With the modern interface active, open **Game Options → Controller** to view the selected layout. On desktop, use a gamepad to bring up the controller diagram. On all platforms, choose **M** for modern driving or **A**, **B** or **C** for a classic preset. The driving and camera settings work with either interface style.
+With the modern interface active, open **Game Options → Controller** to view the selected layout. On desktop, use a gamepad to bring up the controller diagram. On all platforms, choose **M** for modern driving or **A**, **B** or **C** for a classic preset. You can also review and change the preset under **Options → Controller Settings** while paused. The driving and camera settings work with either interface style.
 
 ### Button prompts
 
 On PS Vita and Nintendo Switch, all three modern styles show platform-specific buttons in menu help, inline hints, police radio commands and replay controls.
 
-On desktop with **Modern UI** enabled, these prompts follow the active keyboard, Xbox, Nintendo or PlayStation controller.
+On desktop with a modern UI style enabled, these prompts follow the active keyboard, Xbox, Nintendo or PlayStation controller.
 Press a bound key or use a gamepad to switch prompts during play. **Game Options → Controller** shows a static illustration of the active device alongside the bindings for the selected driving configuration.
 The illustrations represent controller families. The exact model and finish may differ from the connected hardware.
-These features work in all three **Smooth UI** modes. Switching styles leaves input bindings and vibration unchanged.
+These features work in all three modern styles. Switching styles leaves input bindings and vibration unchanged.
 
 Outside the modern driving layout, labels follow the bindings in `settings.json`. For example, the default keyboard uses Enter to confirm a menu choice and W to accelerate. Both keys are bound to Cross. The game uses the controller type reported by SDL. A controller connected through an Xbox emulation mode will show Xbox labels.
 

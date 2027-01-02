@@ -38,7 +38,7 @@ def build(args):
         raise SystemExit('Install the Switch SDK, libnx, switch-mesa, switch-libdrm_nouveau, switch-curl and switch-zlib.')
     if not (ROOT/'generated/nfs4.cs').exists():
         raise SystemExit('Run the game translation and tools/apply_patches.py first.')
-    generated = generate_sources(gen, True, True)
+    generated = generate_sources(gen, True, True, part_transforms=True)
     embed(gen/'font_data.hpp', (ROOT/'switch/font.a8.z').read_bytes())
     generated.append(ROOT/'switch/font.cpp')
     sources = [p for p in sorted(VITA.glob('*.cpp'))

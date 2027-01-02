@@ -260,8 +260,9 @@ def check(library):
         press(UP, 3)
         press(OK)
         feed.state = AVAILABLE
-        page(0x10300)
+        page(0x10200)
         draw(0, "HOST LAN", True)
+        draw(1, "JOIN LAN", False)
         press(BACK)
         page(FOCUS)
         draw(4, "LAN GAME", True)

@@ -579,14 +579,18 @@ public:
                 publish_scene_mesh(mesh,bind,resident,batches);
             });
         const auto vertices=unsigned(data.vertices.size()),indices=unsigned(data.indices.size());
+#if !defined(NFS4_DESKTOP_MESH) && !defined(__SWITCH__)
+        loaded->terrain.cache_lighting(data);
+#if defined(NFS4_DIRECT_GXM) && defined(NFS4_INDEPENDENT_SIM)
+        if(mesh::daylight_available())
+            loaded->terrain.daylight.bake(memory,data.vertices,loaded->terrain.palette_count);
+#endif
+#endif
         if(!loaded->terrain.upload(data)){
             rejected_scene_track=name;
             log_line("Native race scene allocation failed for %s",name.c_str());
             return nullptr;
         }
-#if !defined(NFS4_DESKTOP_MESH) && !defined(__SWITCH__)
-        loaded->terrain.cache_lighting(data);
-#endif
         if(scene_storage)Backend::retire();
         scene_storage=std::move(loaded);
         log_line("Native race scene loaded %s: %u vertices, %u indices, %u atlas pages",
@@ -779,7 +783,7 @@ public:
 #endif
         unsigned car_triangles=material_triangles;
 #ifdef NFS4_DIRECT_GXM
-        Backend::begin_terrain();
+        Backend::begin_terrain(loaded.terrain);
 #endif
         const auto emit=[&](const SceneBuffers& buffers,const SceneBatch& batch,
                             const scene_geometry::ClipBasis& basis,bool write,bool palette,u32 color,
@@ -909,6 +913,9 @@ public:
         auto& work=Backend::preview;
         const unsigned count=frame.palette_count(loaded.terrain.palette_count);
         if(!work.begin(m,frame,count))return;
+#ifdef NFS4_INDEPENDENT_SIM
+        if(loaded.terrain.daylight.matches(work))return;
+#endif
         const auto append=[&](const auto& batches,const auto& transform,int light,
                               const scene_geometry::Position& origin,const RaceSceneFrame::ObjectAxes* axes=nullptr){
             for(const auto& b:batches){

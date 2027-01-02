@@ -37,6 +37,8 @@ struct State {
             return part(initial.SP-120,120)&&part(initial.SP,0x110)&&part(m.ReadU32(initial.S2)+8,104);
         }
         if(kind==29)return part(initial.SP-24,20);
+        if(kind==30)return initial.S4<57&&part(initial.SP-56,56)&&part(initial.SP+0x118,28)&&
+            part(m.ReadU32(initial.GP+0xe34)+12*initial.S4,12);
         if(kind==25)return part(initial.S0,132)&&part(initial.SP-16,12)&&part(initial.SP+16,8);
         if(kind==26||kind==28)return part(initial.A0,132);
         if(kind==27)return part(initial.A0,132)&&part(initial.SP-16,12);
@@ -166,7 +168,7 @@ bool try_simulation(Cpu& c,Memory& m,unsigned kind,bool(*native)(Cpu&,Memory&),G
     static const char* names[]={"ground","slope","ratio","sincos","rotation",
                                 "slice","circle","axisX","axisY","axisZ","basis","slot","advance","contacts","bodyParts","lampParts","material","scheduleNext",
                                 "camera","objectClip","worldMatrix","worldTranslation","integrate","lampTransform","carReset",
-                                "quadScan","roadStrip","firstCorners","worldCorners","atan"};
+                                "quadScan","roadStrip","firstCorners","worldCorners","atan","partPosition"};
     static constexpr unsigned capacity=sizeof(names)/sizeof(names[0]);
     static unsigned accepted[capacity]{},calls[capacity]{};
     if(kind>=capacity)unavailable("Unknown simulation check",kind);

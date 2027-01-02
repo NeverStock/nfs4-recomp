@@ -126,6 +126,10 @@ static void menu(Cpu c,Memory& m){
         expect(commands.back(),Atlas::Font,face*96+33);
         assert(commands.back().v[0].y>commands.back().v[2].y);
     }
+    m.WriteU8(c.GP+0x1312,5);
+    m.WriteU16(glyph,'g');
+    FontGlyph(c,m);
+    expect(commands.back(),Atlas::Font,2*96+'g'-32);
     // A descriptor slot can also belong to a background or a preview.
     constexpr u32 edge=screen+271*32;
     m.WriteU16(edge+16,7);m.WriteU16(edge+18,6);

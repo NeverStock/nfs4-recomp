@@ -99,6 +99,15 @@ static class VerifySimulation {
     static void Compare(string name, Action<CpuContext,PSMemory> reference) {
         var type=typeof(nfs4_nfs4).Assembly.GetType("Nfs4Port.DesktopVehicles",true);
         var fast=type.GetMethod(name).CreateDelegate<Func<CpuContext,PSMemory,bool>>();
+        if(name=="PartTransform") {
+            // Unsupported destinations must fall back before any stack write.
+            foreach(uint dest in new uint[]{sp+28, b+1, 0x1f801234, 0x801ffffc}) {
+                var probe=new CpuContext{SP=sp+56,A0=a,A1=b,A2=dest,S0=1234};
+                var snapshot=probe.Snapshot();
+                if(fast(probe,y)||!probe.Snapshot().Equals(snapshot)||!Same(sp,56))
+                    throw new Exception("Part transform modified state on fallback");
+            }
+        }
         for(int i=0;i<4096;i++) {
             var c=new CpuContext{SP=sp,GP=gp,A0=a,A1=Next(),A2=Next(),A3=Next(),V0=Next(),V1=Next(),
                 S0=a,S1=a,S2=a,S3=b,S4=a,S5=Next(),S7=Next(),FP=Next(),HI=Next(),LO=Next(),RA=Next(),T7=Next()};
@@ -109,6 +118,14 @@ static class VerifySimulation {
                 Fill(c.SP,0x1c0);
             }
             switch(name) {
+                case "PartTransform":
+                    c.SP+=56;
+                    c.A0=a+0x90;
+                    c.A1=a+0xb0;
+                    c.A2=i%3==0?c.A0:b+0xb0;
+                    if (i%7==1) c.A1=0x1f800280;
+                    if (i%5==2) c.A2=0x1f800310;
+                    break;
                 case "Gravity": c.S5=0x4800; break;
                 case "CollisionAxes": c.A1=0x80140000; Fill(0x8013f310,36); break;
                 case "Overlapping": c.S0=b; if ((i&1)==0) { Put(b+0x140,100); Put(a+0x140,100);
@@ -196,6 +213,7 @@ static class VerifySimulation {
 
     static void Main(){
         VerifyBindings();
+        Compare("PartTransform",(c,mem)=>nfs4_nfs4.transform_Orig(c,mem));
         TESTS
     }
     REFS

@@ -17,6 +17,7 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #include "../switch/effect_page.hpp"
+#include "../shared/graphics/view_daylight.hpp"
 #include <string>
 #include <malloc.h>
 #include "../shared/graphics/display_options.hpp"
@@ -394,6 +395,9 @@ struct SceneProgram {
 } scene_program{};
 
 struct GlSceneBackend : SceneLighting {
+#ifdef __SWITCH__
+    static inline nfs4::graphics::ViewDaylight daylight;
+#endif
     using Texture=GLuint;
 #ifndef __SWITCH__
     static void bind_colors(const u32* rgb,unsigned){
@@ -534,7 +538,10 @@ struct GlSceneBackend : SceneLighting {
         colors.resize(vertex_count);
         const auto points=buffers.points.cbegin()+first_vertex;
         if(car)std::fill_n(colors.data(),vertex_count,tint);
-        else shade(points,vertex_count,basis,colors.data());
+        else if(!daylight.shade(lighting,points,vertex_count,instance.light,basis,
+                                [](unsigned i,const auto&,u32 rgb){colors[i]=modulate_light(rgb);})){
+            shade(points,vertex_count,basis,colors.data());
+        }
         if(palettes[0]){
             static depth_palette::Layers layers;
             layers.draw(points,vertex_count,basis,
@@ -766,6 +773,9 @@ void draw_race_scene(int,Memory& m,const RaceSceneFrame& frame){
     unsigned layers=frame.material_triangles;
     for(const auto& effect:race_effects)if(effect.count>=3&&effect.points[0].owner)layers+=effect.count-2;
     race_renderer.draw(m,frame,view.w,view.h,scene_number,frame.direct_effects+race_effects.size(),[]{
+#ifdef __SWITCH__
+        GlSceneBackend::daylight.begin(GlSceneBackend::lighting,*GlSceneBackend::memory);
+#endif
         glBindFramebuffer(GL_FRAMEBUFFER,race_target->fbo);
         glViewport(0,0,race_target->pixel_w,race_target->pixel_h);
         glDisable(GL_SCISSOR_TEST);

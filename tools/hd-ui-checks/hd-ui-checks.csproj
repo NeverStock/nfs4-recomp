@@ -9,6 +9,7 @@
   <ItemGroup>
     <EmbeddedResource Include="../../patches/Controllers/*.png" LogicalName="Controllers.%(Filename)%(Extension)" />
     <Compile Include="../../patches/MenuFont.cs" Link="MenuFont.cs" />
+    <Compile Include="../../patches/ControllerSettings.cs" Link="ControllerSettings.cs" />
     <Compile Include="../../patches/RaceCamera.cs" Link="RaceCamera.cs" />
     <Compile Include="../../patches/RaceControls.cs" Link="RaceControls.cs" />
     <Compile Include="../../patches/HudArt.cs" Link="HudArt.cs" />

@@ -111,6 +111,13 @@ struct Renderer {
     CAMetalLayer *layer;
     id<CAMetalDrawable> drawable;
     Render encoder;
+    // State belongs to one render pass. Uploads can split even a single view.
+    Shader activeShader=Shaders;
+    Test activeTest=Tests;
+    int activeRef=0;
+    MTLCullMode activeCull=MTLCullModeNone;
+    MTLWinding activeWinding=MTLWindingClockwise;
+    bool windingSet=false;
     Texture active, activeHud, fallback, scratch, displayHud, sceneAa;
     simd_float4 hudRegion{};
     MetalSpatial spatial;
@@ -215,13 +222,27 @@ struct Renderer {
             pass.depthAttachment.storeAction=pass.stencilAttachment.storeAction=MTLStoreActionStore;
         }
         encoder=[batch() renderCommandEncoderWithDescriptor:pass];
+        activeShader=Shaders;
+        activeTest=Tests;
+        windingSet=false;
         active=color;
     }
-    void select(Shader shader,Test test=None,int ref=0) {
-        [encoder setRenderPipelineState:pipelines[shader][hasDepth]];
-        [encoder setDepthStencilState:tests[test]];
-        [encoder setStencilReferenceValue:ref];
-        [encoder setCullMode:MTLCullModeNone];
+    void select(Shader shader,Test test=None,int ref=0,MTLCullMode cull=MTLCullModeNone) {
+        const bool first=activeShader==Shaders;
+        if (activeShader!=shader) [encoder setRenderPipelineState:pipelines[shader][hasDepth]];
+        if (activeTest!=test) [encoder setDepthStencilState:tests[test]];
+        if (first || activeRef!=ref) [encoder setStencilReferenceValue:ref];
+        if (first || activeCull!=cull) [encoder setCullMode:cull];
+        activeShader=shader;
+        activeTest=test;
+        activeRef=ref;
+        activeCull=cull;
+    }
+    void meshWinding() {
+        const auto winding=reverse ? MTLWindingCounterClockwise : MTLWindingClockwise;
+        if (!windingSet || activeWinding!=winding) [encoder setFrontFacingWinding:winding];
+        activeWinding=winding;
+        windingSet=true;
     }
     void sceneTarget(unsigned key, bool depth) {
         auto &r=resources.at(key);
@@ -673,10 +694,9 @@ EXPORT void metal_mesh(unsigned atlas,unsigned vertices,unsigned indices,unsigne
     auto e=s.encoder;
     if (auto &scene=s.resources.at(s.sceneKey).scene)
         [e setViewport:scene->viewport(s.active.width,s.active.height)];
-    s.select(Mesh,(flags&2) ? Write : Read);
+    s.select(Mesh,(flags&2) ? Write : Read,0,(flags&1) ? MTLCullModeNone : MTLCullModeBack);
     [e setScissorRect:s.view];
-    [e setFrontFacingWinding:s.reverse ? MTLWindingCounterClockwise : MTLWindingClockwise];
-    [e setCullMode:(flags&1) ? MTLCullModeNone : MTLCullModeBack];
+    s.meshWinding();
     auto v=s.resources.at(vertices).buffer;
     auto i=s.resources.at(indices).buffer;
     [e setVertexBuffer:v offset:offset*36 atIndex:0];

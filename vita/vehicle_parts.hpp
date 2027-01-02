@@ -1,4 +1,81 @@
 #pragma once
+// A visible vehicle part is transformed twice in one uninterrupted span.
+// Preserve both sets of fixed-point roundings. Only the second transform's
+// saved registers and scratch output survive the call pair.
+bool vehicle_part_position(Cpu& c,Memory& m){
+    using namespace simulation;
+    auto& tags=projection_tags::regs;
+    const bool wheel=c.S4>=47;
+    if(c.S4>=57||(c.V0==0)!=wheel||((c.SP|c.GP|c.A2|c.S5)&3)||
+       (tags.general&0x30bf0044u))return false;
+    const u32 sp=c.SP,car=c.S5,model=c.A2+4,table=c.GP+0xe34;
+    const auto* frame=m.mapped_span(sp,0x1f0,false);
+    const auto* object=m.mapped_span(car,0x8c4,false);
+    const auto* part=m.mapped_span(model,12,false);
+    const auto* origins=m.mapped_span(table,4,false);
+    if(!frame||!object||!part||!origins)return false;
+    const u32 basis=wheel?car+0xf0:sp+(c.S7<28&&c.S4>=35&&c.S4<41?0x78:0x28);
+    const u32 view=read(frame,0x1ec)+8,axes=read(frame,0x1bc);
+    const u32 dest=read(origins)+12*c.S4;
+    if((view|axes|dest)&3)return false;
+    const auto* camera=m.mapped_span(view,12,false);
+    const auto* matrix=m.mapped_span(axes,36,false);
+    if(!camera||!matrix)return false;
+    // Unusual aliases can make the first call's temporary writes observable.
+    const auto conflicts=[&](u32 p,unsigned n){
+        return crosses(p,n,sp-56,56)||crosses(p,n,sp+0x118,28);
+    };
+    if(conflicts(car,0x8c4)||conflicts(table,4)||conflicts(model,12)||
+       conflicts(view,12)||conflicts(axes,36)||conflicts(dest,12)||
+       crosses(table,4,dest,12))return false;
+    using projection_tags::scalar_words;
+    if(!scalar_words<3>(sp+0x18)||!scalar_words<9>(basis)||
+       !scalar_words<3>(model)||!scalar_words<3>(car+0xa0)||
+       !scalar_words<3>(view)||!scalar_words<9>(axes)||projection_tags::word(table)||
+       projection_tags::word(car+0x858)||projection_tags::word(car+0x8c2)||
+       projection_tags::word(sp+0x1b0)||projection_tags::word(sp+0x1bc)||
+       projection_tags::word(sp+0x1ec))return false;
+    u32 travel;
+    if(wheel){
+        const u32 lookup=0x801179f0u+2*(c.S4-47);
+        if(projection_tags::word(lookup))return false;
+        const unsigned corner=m.ReadU16(lookup);
+        if(corner>=4)return false;
+        const unsigned offset=0x2b4+48*corner;
+        if(projection_tags::word(car+offset))return false;
+        travel=u32(std::clamp(int32_t(read(object,offset)),-7864,7864));
+    }else travel=read(frame,0x1b0)-read(object,0x858);
+    auto* tmp=m.mapped_span(sp+0x118,28,true);
+    auto* stack=m.mapped_span(sp-56,56,true);
+    auto* out=m.mapped_span(dest,12,true);
+    if(!tmp||!stack||!out)return false;
+    u32 local[3],body[3],relative[3],result[3];
+    for(unsigned i=0;i<3;++i)local[i]=read(part,i*4)-read(frame,0x18+i*4);
+    local[1]-=travel;
+    if((read(object,0x8c0)>>16)==3){
+        if(c.S4==39)local[0]+=0xccc;
+        if(c.S4==40)local[0]-=0xccc;
+    }
+    const auto rotate=[](const u32* v,const u8* a,u32* r){
+        for(unsigned i=0;i<3;++i)
+            r[i]=rounded(v[0],read(a,4*i))+rounded(v[1],read(a,12+4*i))+
+                 rounded(v[2],read(a,24+4*i));
+    };
+    rotate(local,wheel?object+0xf0:frame+(basis-sp),body);
+    for(unsigned i=0;i<3;++i)
+        relative[i]=read(object,0xa0+4*i)+body[i]-read(camera,4*i);
+    rotate(relative,matrix,result);
+    c.A0=relative[2];c.A1=read(matrix,32);c.A2=dest;c.RA=0x800b1638u;
+    fixed_product(c);
+    c.V1=result[0];c.A3=result[1];c.T0=result[2];
+    tags.general&=~0x80000ffcu;tags.special=0;
+    const u32 saved[]={c.S0,c.S1,c.S2,c.S3,c.S4,c.RA};
+    write(tmp,sp+0x118,body);write(tmp+16,sp+0x128,relative);
+    write(stack+16,sp-40,result);write(stack+32,sp-24,saved);
+    write(out,dest,result);
+    return true;
+}
+
 // Native equivalents of the two 57-byte part selection passes. No renderer
 // state is touched. Read the game's actual jump tables and reject unfamiliar
 // entries before writing anything back or spending any interrupt polls.

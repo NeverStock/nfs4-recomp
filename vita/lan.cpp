@@ -1205,16 +1205,16 @@ struct FrontMenu {
         return true;
     }
     bool searching()const{return last==Status::Hosting||last==Status::Looking;}
-    unsigned count()const{return searching()?1:last==Status::Paired?(game.host()?3:2):3;}
+    unsigned count()const{return searching()?1:last==Status::Paired&&game.host()?3:2;}
     unsigned rows()const{
-        if(searching())return 2;
-        return last==Status::Off?3:4;
+        if(last==Status::Paired)return 4;
+        return count()+(last!=Status::Off); // Status text is never selectable.
     }
     void update(){
         const auto state=status();
         if(last!=state){
             last=state;choice=0;options={};
-            if(state==Status::Eliminated){focus=Choices;choice=2;}
+            if(state==Status::Eliminated)focus=Choices;
         }
     }
     void pollUpdates(){
@@ -1304,7 +1304,7 @@ struct FrontMenu {
             }
             if(searching()||last==Status::Paired){
                 start(Role::Off);choice=0;
-            }else if(key==back||choice==2){
+            }else if(key==back){
                 if(last!=Status::Off)start(Role::Off);
                 focus=Network;
             }else{
@@ -1354,11 +1354,11 @@ struct FrontMenu {
                     std::snprintf(info,sizeof(info),"PLAYERS %u/4",game.present());
                     label=info;
                 }else label=hint;
-            }else if(i==3){
+            }else if(i==count()){
                 label=last==Status::Error?"NETWORK ERROR":
                       last==Status::Eliminated?"KNOCKED OUT":
                       last==Status::Unsupported?"INVALID RACE":"HOST LOST";
-            }else label=i==0?"HOST LAN":i==1?"JOIN LAN":"BACK";
+            }else label=i==0?"HOST LAN":"JOIN LAN";
         }else if(i==5&&updates.provider){
             label=updates.state==Updates::Available?"NEW UPDATE":"UPDATES";
             highlight=focus==UpdateItem;

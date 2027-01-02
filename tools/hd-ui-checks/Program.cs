@@ -17,40 +17,63 @@ try
 {
     Environment.CurrentDirectory = profile.FullName;
     var options = HostWindow.GraphicsOptions.Query(-1, 0);
-    int row = Array.IndexOf(options, "SMOOTH UI|HD");
-    Check(row >= 0, "HD option missing");
-    foreach (var (step, value) in new[] { (-1, "ON"), (-1, "OFF"), (-1, "HD"), (1, "OFF"), (1, "ON"), (1, "HD") })
+    string[] styles = ["CLASSIC", "CLASSIC SMOOTH", "MODERN", "MODERN SMOOTH", "MODERN HD"];
+    Check(options[0] == "UI STYLE|MODERN HD", "Display must start with UI Style");
+    Check(options[^4].StartsWith("ANTIALIASING|") && options[^3].StartsWith("DRAW DISTANCE|") &&
+          options[^2].StartsWith("FOG DISTANCE|") && options[^1].StartsWith("RIVAL MODELS|"),
+          "Shared Race Graphics order");
+    foreach (int step in new[] { 1, -1 })
+    for (int i = 1; i <= styles.Length; ++i)
     {
-        options = HostWindow.GraphicsOptions.Query(row, step);
-        Check(options[row] == "SMOOTH UI|" + value, "Incorrect option order");
-        Check(GlCore.SmoothInterface == (value != "OFF") && GlCore.HdInterface == (value == "HD"),
-            "The active filter does not match the menu");
+        int next = (4 + step * i + styles.Length) % styles.Length;
+        options = HostWindow.GraphicsOptions.Query(0, step);
+        Check(options[0] == "UI STYLE|" + styles[next], "UI Style order or wrap");
+        bool modern = next >= 2, smooth = next is 1 or 3 or 4;
+        Check(GlCore.ModernInterface == modern && GlCore.SmoothInterface == smooth &&
+              GlCore.HdInterface == (next == 4) && HudArt.Enabled == (next == 4), "Incorrect live UI style");
         ConfigManager.Load();
-        Check(ConfigManager.View.GetBool("SmoothInterface", value == "OFF") == (value != "OFF"), "Smooth setting lost");
-        Check(ConfigManager.View.GetBool("HdInterface", value != "HD") == (value == "HD"), "HD setting lost");
+        var view = ConfigManager.View;
+        Check(view.GetBool("ModernInterface", !modern) == modern &&
+              view.GetBool(modern ? "SmoothInterface" : "ClassicSmoothInterface", !smooth) == smooth,
+              "Style selection lost");
+        if (modern) Check(view.GetBool("HdInterface", next != 4) == (next == 4), "HD setting lost");
+        if (i == 1 && step == 1) Check(view.GetBool("HdInterface", true), "Classic changed HD preference");
     }
-
-    int modern = Array.IndexOf(options, "MODERN UI|ON");
-    Check(modern >= 0, "Modern UI option missing");
-    options = HostWindow.GraphicsOptions.Query(modern, -1);
-    Check(options[modern] == "MODERN UI|OFF" && options[row] == "SMOOTH UI|ON" &&
-        !GlCore.ModernInterface && !GlCore.HdInterface && !HudArt.Enabled, "Classic UI retained HD artwork");
-    foreach (var (step, value) in new[] { (1, "OFF"), (1, "ON"), (-1, "OFF") })
-    {
-        options = HostWindow.GraphicsOptions.Query(row, step);
-        Check(options[row] == "SMOOTH UI|" + value && GlCore.SmoothInterface == (value == "ON") &&
-            !GlCore.HdInterface, "Classic UI should only select bitmap filters");
-    }
+    var ram = new PSMemory();
+    const uint front = 0x80115c11, race = 0x8011454c, presets = 0x80114504;
+    const uint controllerItem = 0x80021900, iterator = controllerItem + 64, player = iterator + 32, scratch = player + 4;
+    ram.WriteU32(controllerItem + 0x1c, iterator);
+    ram.WriteU32(iterator + 4, front);
+    ram.WriteU32(iterator + 16, player);
+    ram.WriteU8(player, 1);
+    ram.WriteU8(front + 1, 85);
+    uint previous = ControllerSettings.FrontSlider(ram, controllerItem);
+    ControllerSettings.FrontChanged(ram, previous);
+    ControllerSettings.RaceChanged(ram, race - 4);
+    Check(ConfigManager.View.GetInt("ShockEffects2", -1) == -1, "Captured an untouched slider");
+    ram.WriteU8(front + 1, 0);
+    ControllerSettings.FrontChanged(ram, previous);
+    ram.WriteU32(race + 8, 127);
+    ControllerSettings.RaceChanged(ram, race + 8);
+    ram.WriteU32(race + 8, 128);
+    ControllerSettings.RaceChanged(ram, race + 8);
     ConfigManager.Load();
-    Check(!ConfigManager.View.GetBool("ModernInterface", true) &&
-        !ConfigManager.View.GetBool("ClassicSmoothInterface", true), "Classic UI setting lost");
-    options = HostWindow.GraphicsOptions.Query(modern, 1);
-    Check(options[row] == "SMOOTH UI|HD" && GlCore.ModernInterface && HudArt.Enabled, "HD selection lost");
-    options = HostWindow.GraphicsOptions.Query(modern, 1);
-    Check(options[row] == "SMOOTH UI|OFF" && !GlCore.ModernInterface, "Classic filter lost");
-    HostWindow.GraphicsOptions.Query(modern, -1);
-    ConfigManager.Load();
-    Check(ConfigManager.View.GetBool("ModernInterface", false) && HudArt.Enabled, "Modern UI setting lost");
+    ConfigManager.View.SetInt("ShockImpact2", 128);
+    for (uint i = 0; i < 4; ++i) ram.WriteU8(front + i, 85);
+    ControllerSettings.Restore(ram);
+    Check(ram.ReadU8(front) == 85 && ram.ReadU8(front + 1) == 0 &&
+          ram.ReadU8(front + 2) == 127 && ram.ReadU8(front + 3) == 85, "Vibration levels after profile reload");
+    ram.WriteU32(controllerItem + 4, 21);
+    ram.WriteU32(iterator + 12, player);
+    ram.WriteU32(iterator + 4, presets);
+    ram.WriteU32(presets + 4, 2);
+    Check(ControllerSettings.Step(ram, iterator, true) && ram.ReadU32(presets + 4) == 2, "C to M");
+    ControllerSettings.PauseChoice(ram, controllerItem, scratch);
+    Check(ram.ReadU16(scratch) == 'M', "Modern pause label");
+    Check(ControllerSettings.Step(ram, iterator, true) && ram.ReadU32(presets + 4) == 0, "M to A");
+    ControllerSettings.PauseChoice(ram, controllerItem, scratch);
+    Check(ram.ReadU16(scratch) == 0 && !ControllerSettings.Step(ram, iterator, true), "Classic pause fallback");
+    Console.WriteLine("Verified per-player vibration persistence and pause preset selection.");
     DrivingPadChecks.Run();
 }
 finally
@@ -87,6 +110,13 @@ foreach (int space in new[] { 3, 6, 9 })
         Check(Nfs4Port.MenuFont.Index(invalid, space) == -1, "Unknown glyph should keep the bitmap path");
 }
 Check(Nfs4Port.MenuFont.Index('A', 4) == -1, "Unknown font should keep the bitmap path");
+foreach (char c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    Check(MenuFont.Index(c, 5) == MenuFont.Index(c, 3), $"Missing name entry glyph {c}");
+int dash = MenuFont.Index('-', 6);
+int dashPixel(int y) => image[4 * ((dash / atlas.Columns * cell + y) * width +
+    dash % atlas.Columns * cell + cell / 2) + 3];
+Check(dashPixel(cell / 6) > 200 && dashPixel(cell / 2) == 0 && dashPixel(cell * 5 / 6) == 0,
+    "The CLK-GTR hyphen must occupy only one of the three sprite rows");
 Console.WriteLine($"Verified {indices.Count} letter, digit and punctuation cells, atlas padding and bitmap fallback.");
 
 static void CheckArtwork(GlyphAtlas art, int count)

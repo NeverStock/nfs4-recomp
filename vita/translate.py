@@ -104,7 +104,7 @@ def music_queue(name,body):
 '''+body[end:]
     return body
 
-def simulation_regions(name, body, vehicle_jobs=False, independent=False):
+def simulation_regions(name, body, vehicle_jobs=False, independent=False, part_transforms=False):
     """Isolate scalar regions without replaying dispatch, I/O or interrupts."""
     helpers = []
     if independent and name=='Flare_CarShapedHalo__FiP7COORD16N21siP15Draw_FlareCache':
@@ -324,6 +324,15 @@ def simulation_regions(name, body, vehicle_jobs=False, independent=False):
             '          if(action==2)goto L800B18A8;\n'
             '          if(action==1)goto pose_active;\n'
             '        }\n        Interrupts_Poll(c, m);')+'        pose_active: ;\n'+body[end:]
+        if independent or part_transforms:
+            start=body.index('\n',body.index('        pose_active: ;'))+1
+            last='        nfs4_transform(c, m);\n'
+            end=body.index(last,body.index(last,start)+len(last))+len(last)
+            original=body[start:end]
+            if ('0x800B15CCu' not in original or '0x800B1638u' not in original or
+                    original.count('write_tagged(')!=6 or 'Interrupts_Poll(' in original):
+                raise ValueError('Vehicle part transforms changed')
+            replace(start,end,30,'vehicle_part_position',original)
     if name=='resident_material':
         start=body.index('\n',body.index('NativeVisiblePart: ;'))+1
         first=body.index('        if(!use_resident_car_part(c,m,parts))',start)
@@ -574,7 +583,7 @@ def vita_source(source):
         raise ValueError('Unterminated desktop guard')
     return ''.join(output)
 
-def translate(output,projected=False,direct=False,vehicle_jobs=False,independent=False):
+def translate(output,projected=False,direct=False,vehicle_jobs=False,independent=False,part_transforms=False):
     if vehicle_jobs and not (direct and projected):
         raise ValueError('Vehicle jobs require the direct projected build')
     from direct_source import direct_source
@@ -1622,7 +1631,7 @@ def translate(output,projected=False,direct=False,vehicle_jobs=False,independent
                 if name=='func_800B2E30':
                     oracle,helper_definition=simulation_regions('resident_material',helper_definition)
                     helper_definition=oracle+helper_definition
-                extra,body=simulation_regions(name,body,vehicle_jobs,independent)
+                extra,body=simulation_regions(name,body,vehicle_jobs,independent,part_transforms)
                 helper_definition+=extra
                 if vehicle_jobs and name=='func_800ACDF8':
                     after='        nfs4_Physics_RampCarControlValues__FP8Car_tObj(c, m);'

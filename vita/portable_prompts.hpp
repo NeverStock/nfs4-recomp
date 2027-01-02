@@ -15,6 +15,50 @@ constexpr bool on_switch=false;
 #endif
 constexpr u32 help_shapes=0x80052ef4,guide_lines=0x80052594,layouts=0x80052b74;
 constexpr u32 presets=0x80115c1a;
+constexpr u32 front_levels=0x80115c11,race_levels=0x8011454c,race_presets=0x80114504;
+
+void Restore(Memory& m){
+    const auto& levels=nfs4::graphics::driving.vibration;
+    for(unsigned i=0;i<4;++i)
+        if(unsigned(levels[i])<=127)m.WriteU8(front_levels+i,u8(levels[i]));
+}
+static void save_level(unsigned slot,u32 value){
+    auto& level=nfs4::graphics::driving.vibration[slot];
+    if(value>127||level==int(value))return;
+    level=int(value);
+    nfs4::graphics::save_driving();
+}
+u32 FrontSlider(Memory& m,u32 item){
+    const u32 iterator=m.ReadU32(item+0x1c),slot=m.ReadU32(iterator+4)-front_levels;
+    if(slot!=0&&slot!=2)return ~0u;
+    const u32 port=m.ReadU8(m.ReadU32(iterator+0x10));
+    return port>1?~0u:((slot+port)<<8)|m.ReadU8(front_levels+slot+port);
+}
+void FrontChanged(Memory& m,u32 previous){
+    const unsigned slot=previous>>8;
+    if(slot>=4)return;
+    const u8 value=m.ReadU8(front_levels+slot);
+    if(value!=(previous&255))save_level(slot,value);
+}
+void RaceChanged(Memory& m,u32 address){
+    const u32 offset=address-race_levels;
+    if(offset<16&&offset%4==0)save_level(offset/4,m.ReadU32(address));
+}
+void PauseChoice(Memory& m,u32 item,u32 scratch){
+    m.WriteU16(scratch,m.ReadU32(item+4)==21&&nfs4::graphics::driving.modern?'M':0);
+}
+bool Step(Memory& m,u32 iterator,bool forward){
+    if(m.ReadU32(iterator+4)!=race_presets)return false;
+    const u32 port=m.ReadU8(m.ReadU32(iterator+12));
+    if(port>1)return false;
+    auto& modern=nfs4::graphics::driving.modern;
+    const u32 slot=race_presets+4*port;
+    if(modern)m.WriteU32(slot,forward?0:2);
+    else if(m.ReadU32(slot)!=(forward?2u:0u))return false;
+    modern=!modern;
+    nfs4::graphics::save_driving();
+    return true;
+}
 
 bool enabled(){return nfs4::graphics::display.modern_ui;}
 bool driving_guide(){return enabled()&&nfs4::graphics::driving.modern;}

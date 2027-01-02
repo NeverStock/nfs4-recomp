@@ -6,6 +6,8 @@ GUARD = re.compile(r'^#if NFS4_DESKTOP_RENDERER\n(.*?)(?:^#else\n(.*?))?^#endif\
 def direct_source(root, module, source):
     def select(match):
         branch, original = match.groups()
+        if 'Nfs4Port.ControllerSettings.' in branch:
+            return branch.replace('Nfs4Port.ControllerSettings.', 'direct::prompts::')
         # The CarLight wrapper only assigns desktop interpolation keys. On
         # GXM each frame already owns its car draws, including the native
         # shaped halo fast path. Keep that call at both emission sites.

@@ -53,6 +53,39 @@ static void preset(Memory& m){
     assert(p::step_preset(m,it,false)&&p::driving_guide()&&m.ReadU8(p::presets)==0);
     assert(p::step_preset(m,it,false)&&!p::driving_guide()&&m.ReadU8(p::presets)==2);
     assert(saved==4);
+
+    constexpr u32 item=it+64,scratch=it+128;
+    m.WriteU32(it+12,port);
+    m.WriteU32(it+4,p::race_presets);
+    m.WriteU32(p::race_presets,2);
+    m.WriteU32(item+4,21);
+    assert(p::Step(m,it,true)&&m.ReadU32(p::race_presets)==2);
+    p::PauseChoice(m,item,scratch);
+    assert(m.ReadU16(scratch)=='M');
+    assert(p::Step(m,it,true)&&m.ReadU32(p::race_presets)==0);
+    p::PauseChoice(m,item,scratch);
+    assert(!m.ReadU16(scratch)&&!p::Step(m,it,true));
+
+    m.WriteU32(item+0x1c,it);
+    m.WriteU32(it+4,p::front_levels);
+    m.WriteU8(port,1);
+    const unsigned before=saved;
+    m.WriteU8(p::front_levels+1,85);
+    auto previous=p::FrontSlider(m,item);
+    p::FrontChanged(m,previous);
+    p::RaceChanged(m,p::race_levels-4);
+    assert(saved==before);
+    m.WriteU8(p::front_levels+1,0);
+    p::FrontChanged(m,previous);
+    m.WriteU32(p::race_levels+8,127);
+    p::RaceChanged(m,p::race_levels+8);
+    m.WriteU32(p::race_levels+8,128);
+    p::RaceChanged(m,p::race_levels+8);
+    assert(saved==before+2);
+    for(unsigned i=0;i<4;++i)m.WriteU8(p::front_levels+i,85);
+    p::Restore(m);
+    assert(m.ReadU8(p::front_levels)==85&&m.ReadU8(p::front_levels+1)==0);
+    assert(m.ReadU8(p::front_levels+2)==127&&m.ReadU8(p::front_levels+3)==85);
 }
 
 static void inline_text(Memory& m){

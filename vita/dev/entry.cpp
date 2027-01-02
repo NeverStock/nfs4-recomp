@@ -74,6 +74,13 @@ static FILE *report=nullptr;
 #endif
 static bool video_ready=false;
 #ifdef __vita__
+#ifdef NFS4_SYSTEM_CLOCKS
+static void configure_game_clocks(){
+    log_line("Using system clock profile");
+    log_line("Game clocks MHz: CPU %d GPU %d bus %d crossbar %d",scePowerGetArmClockFrequency(),
+             scePowerGetGpuClockFrequency(),scePowerGetBusClockFrequency(),scePowerGetGpuXbarClockFrequency());
+}
+#else
 struct ClockRequest {
     int (*get)();int (*set)(int);int requested,original=0;bool changed=false;
 };
@@ -91,6 +98,7 @@ static void configure_game_clocks(){
     }
     log_line("Game clocks MHz: CPU %d GPU %d bus %d crossbar %d",clocks[0].get(),clocks[1].get(),clocks[2].get(),clocks[3].get());
 }
+#endif
 // Storage latency varies widely between Vita memory cards. Keep diagnostics
 // and frame timing on separate threads without losing any audit records.
 namespace journal {
@@ -1247,6 +1255,9 @@ int main(int argc,char **argv){
     log_line("Vita graphics rev 9 ui=%d menu=%d hud=%d movies=%d stretch=%d linear=%d",
              opts.smooth_ui,opts.stretch_menu,opts.wide_hud,opts.smooth_movies,
              opts.stretch_movies,opts.linear_3d);
+    const auto& race=nfs4::graphics::race_options;
+    log_line("Vita race settings: HD %d AA %u draw %u fog %u max rivals %d",
+             opts.hd_ui,opts.aa,race.draw,race.fog,race.max_rivals);
     const char *image="ux0:data/nfs4hs/disc.bin";
 #ifdef NFS4_VITA_RELEASE
     static Disc disc;

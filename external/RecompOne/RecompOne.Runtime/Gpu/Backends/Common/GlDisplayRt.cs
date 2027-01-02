@@ -13,8 +13,8 @@ public sealed class GlDisplayRt
     private long _depthScene = -1;
     public bool Dirty;
     public bool MenuModelFrame;
-    // True only while the entire page consists of replicated CPU pixels.
-    internal bool UploadOnly;
+    // Full clears and CPU uploads contain only logical-resolution pixels.
+    internal bool BitmapOnly;
     public long Stamp;
     public long LastDrawFrame;
     public long LastMarginFrame = -1;

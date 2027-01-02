@@ -111,9 +111,9 @@ def check_front(p):
     for frame in range(1, 180):
         assert draw() == 0x10500
         assert offset(4, b'LAN GAME', True) == (14 - 2*frame) % 165
-    assert button(2) and draw() == 0x10300
+    assert button(2) and draw() == 0x10200
     assert offset(0, b'HOST LAN', True) == 12
-    assert offset(1, b'JOIN LAN', False) == offset(2, b'BACK', False) == 14
+    assert offset(1, b'JOIN LAN', False) == 14
     assert button(0x400)
     assert offset(0, b'HOST LAN', False) == 14
     assert offset(1, b'JOIN LAN', True) == 12
@@ -123,7 +123,9 @@ def check_front(p):
     assert offset(0, b'HOST LAN', True) == 12
     assert button(0x400) and button(2) and p.state() == 2
     assert button(2) and p.state() == 0
-    assert button(0x200) and button(2) and draw() == 0x10500
+    assert button(0x200) and offset(1, b'JOIN LAN', True) == 12
+    assert button(0x400) and offset(0, b'HOST LAN', True) == 12
+    assert button(0x10) and draw() == 0x10500
     for _ in range(8):
         x = offset(4, b'LAN GAME', True)
     assert x == 163

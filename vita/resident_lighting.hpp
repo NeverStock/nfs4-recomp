@@ -19,7 +19,7 @@ struct SceneLighting {
         unsigned first=batch.first_vertex;
         if(batch.window)first+=storage.scrolls[batch.window-1].row*batch.vertex_count;
         depth_palette::Pages<typename Driver::Texture> pages{};
-        if(batch.graded&&palette){
+        if(batch.graded&&palette&&lighting.scale!=0.f){
             for(unsigned i=0;i<pages.size();++i)
                 pages[i]=storage.textures.texture(batch.page,i);
         }

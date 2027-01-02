@@ -942,6 +942,18 @@ cannot start, logging falls back to synchronous writes.
 
 ## Performance builds
 
+To run at the frequencies selected by the system, pass `--system-clocks` to
+`vita/devbuild.py` when packaging either a test binary or a local VPK. This
+omits all game clock requests, including at startup. It leaves external clock
+profiles unchanged. Compare live CPU, GPU, bus and crossbar samples across
+runs. A boot reading alone cannot detect a profile change during a race.
+
+In `frames.csv`, `producer` measures microseconds between the previous
+present return and the next enqueue. `flip_age` measures microseconds from
+that frame's start to completion of its own display callback, including
+queue time. Compare mean and tail values alongside missed refreshes. These
+measurements exclude time between physical input and the start of the frame.
+
 `vita/build.py --lto` enables link-time optimization of the translated overlays.
 Use the same `--output` directory for the archive and VPK steps. The optional
 `--profile-functions` flag samples the race while the one-shot controller test

@@ -112,6 +112,7 @@ def build(args):
     cpp=args.host or tool('arm-vita-eabi-g++')
     includes=['-I'+str(native),'-I'+str(gen)]
     flags=['-std=gnu++17','-fwrapv','-fno-strict-aliasing','-fno-exceptions','-fno-rtti']
+    if not args.host and args.system_clocks:flags.append('-DNFS4_SYSTEM_CLOCKS')
     if projected:flags.append('-DNFS4_PROJECTED_PRECISION')
     if '#define NFS4_DIRECT_DRAWS' in headers:flags.append('-DNFS4_DIRECT_DRAWS')
     additions=[native/'dev/entry.cpp',dev/'unimplemented.cpp']
@@ -217,6 +218,7 @@ if __name__=='__main__':
     p.add_argument('--output',type=Path,default=ROOT/'build/vita',
                    help='directory containing the ARM archive or receiving a standalone host build')
     p.add_argument('--package',type=Path,help='destination of the Vita package')
+    p.add_argument('--system-clocks', action='store_true',help='leave every CPU, GPU and bus clock under system control')
     p.add_argument('--release', action='store_true',help='include the signed GitHub updater and emit nfs4.self alongside the VPK')
     p.add_argument('--verify-simulation',action='store_true',help='compare native simulation calls to the translated reference on identical host inputs')
     p.add_argument('--fresh-lto',action='store_true',help='link without reading or updating the incremental LTO cache')

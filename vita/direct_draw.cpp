@@ -16,6 +16,10 @@
 
 namespace nfs4vita {
 void graphics_target(int,int,int,int);
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+bool stage_race_camera(int view,Memory&,unsigned effects,unsigned triangles);
+void finish_race_camera(bool complete);
+#endif
 #if defined(__vita__) || defined(__SWITCH__)
 void graphics_finish_camera_draws();
 #endif
@@ -450,6 +454,16 @@ void submit_view(u32 id,Memory& m,bool is_hud){
     };
     draw(false);
     if(!is_hud){
+#if defined(__vita__) && defined(NFS4_INDEPENDENT_SIM)
+        // Prepare the effects before opening a single-use depth surface.
+        // The renderer still emits background, camera and effects in order.
+        if(Display_RaceActive&&pipeline::pending()&&
+           stage_race_camera(int(id),m,p.effects_in_view,p.triangles)){
+            draw(true);
+            finish_race_camera(true);
+            return;
+        }
+#endif
         if(Display_RaceActive)submit_race_scene(int(id),m,p.effects_in_view,p.triangles);
 #ifdef __SWITCH__
         const auto start=std::chrono::steady_clock::now();

@@ -50,6 +50,14 @@ static void check_ui_styles(const std::string& path){
     check("CLASSIC",false,false,false);
     step(-1);
     assert(driving.modern&&!driving.chase);
+    config("shock_effects_1=0\nshock_effects_2=127\nshock_impact_1=128\nshock_impact_2=-1\n");
+    assert(driving.vibration[0]==0&&driving.vibration[1]==127);
+    assert(driving.vibration[2]==-1&&driving.vibration[3]==-1);
+    driving.vibration[2]=60;
+    save_driving();
+    load_graphics(path.c_str());
+    assert(driving.vibration[0]==0&&driving.vibration[1]==127);
+    assert(driving.vibration[2]==60&&driving.vibration[3]==-1);
     config("smooth_ui=1\n");
     check("CLASSIC SMOOTH",false,true,false);
     config("smooth_ui=1\nui_style=2\n");

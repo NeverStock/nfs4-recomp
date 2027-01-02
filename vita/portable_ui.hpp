@@ -14,7 +14,7 @@ struct Grid {
 #include "portable_layout.hpp"
 
 inline int font_index(int code,int space_width){
-    int face=space_width==6?0:space_width==9?1:space_width==3?2:-1;
+    int face=space_width==6?0:space_width==9?1:(space_width==3||space_width==5)?2:-1;
     if(face<0||code<33||code>126)return -1;
     int index=96*face+code-32;
     return (glyphs[index/8] & (1u<<(index%8)))?index:-1;

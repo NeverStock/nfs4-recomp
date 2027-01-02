@@ -120,9 +120,13 @@ struct TrackLighting {
         return daylight(color,depth);
     }
 
-    u32 daylight(u32 color,float depth)const{
+    float daylight_mix(float depth)const{
         const float div=std::min(131071.f,lens*65536.f/std::max(1.f,depth));
-        const float mix=std::clamp((div*fog[3]+fog[4])/16777216.f,0.f,1.f);
+        return std::clamp((div*fog[3]+fog[4])/16777216.f,0.f,1.f);
+    }
+
+    u32 daylight(u32 color,float depth)const{
+        const float mix=daylight_mix(depth);
         if(mix==0)return color;
         u32 result=0;
         for(unsigned c=0;c<3;++c){

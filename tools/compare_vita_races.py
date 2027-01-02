@@ -87,6 +87,10 @@ def compare(before, after, slots):
     tracks = []
     for slot in slots:
         r0, r1 = old[slot][0], new[slot][0]
+        if 'clock_profiles' in r0 or 'clock_profiles' in r1:
+            require(len(r0.get('clock_profiles', [])) == 1 and
+                    r0['clock_profiles'] == r1.get('clock_profiles'),
+                    f'{slot}: changed or unverified in-race clocks')
         for key in ('asset', 'weather', 'night', 'cpu_mhz', 'gpu_mhz', 'laps', 'slices'):
             require(r0[key] == r1[key], f'{slot}: mismatched {key}')
         tracks.append(dict(slot=slot, track=r1['track'], before=metrics([old[slot]]),

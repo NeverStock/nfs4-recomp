@@ -35,6 +35,21 @@ def require(test, message):
         raise ValueError(message)
 
 
+def race_clocks(text):
+    """Read end-of-window samples. Boot clocks do not describe a live profile change."""
+    pattern = re.compile(r'^Race clocks MHz: CPU (\d+) GPU (\d+) bus (\d+) crossbar (\d+) scene (\d+)$', re.M)
+    samples = [list(map(int, match)) for match in pattern.findall(text)]
+    if not samples and 'Race clocks MHz:' not in text:
+        return {}  # Preserve the original report format for archived benchmarks.
+    require(len(samples) == text.count('Race clocks MHz:') and
+            len(samples) == len(re.findall(r'^Race [\d.]+ s: \d+ distinct native scenes', text, re.M))
+            and all(min(s[:4]) > 0 for s in samples), 'Missing or invalid race clocks')
+    profiles = sorted({tuple(s[:4]) for s in samples})
+    cpu, gpu = profiles[0][:2] if len(profiles) == 1 else (None, None)
+    return dict(cpu_mhz=cpu, gpu_mhz=gpu, clock_profiles=[list(p) for p in profiles],
+                clock_samples=[dict(scene=s[4], mhz=s[:4]) for s in samples])
+
+
 def trace_size(text):
     found = END.findall(text)
     require(len(found) == 1, 'Missing or ambiguous frame trace')
@@ -54,6 +69,10 @@ def interval(a, b):
                present_ticks=delta(b.present_tick, a.present_tick), flip_ticks=delta(b.flip_tick, a.flip_tick),
                queue=delta(b.returned, b.enqueue), wait_vblank=delta(b.flipped, b.callback),
                pending=delta(b.callback, b.enqueue), compose=delta(b.enqueue, b.render))
+    # Measure the lifetime of this buffer, independently of flip cadence.
+    # This includes presentation waits. It does not timestamp controller input.
+    row['flip_age'] = delta(b.flipped, b.begin)
+    row['producer'] = delta(b.enqueue, a.returned)
     for key in ('cpu', 'world', 'cars', 'commands'):
         row[key] = delta(getattr(b, key), getattr(a, key))
     if isinstance(b,(SimulationFrame,Frame)):
