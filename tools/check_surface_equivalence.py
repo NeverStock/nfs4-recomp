@@ -216,6 +216,24 @@ int main(){
         managed += f'var type{method}={source}.GetType("{prefix}.{owners[method]}",true);\n'
         managed += (f'var {method}=type{method}.GetMethod("{method}",BindingFlags.NonPublic|'
                     f'BindingFlags.Static).CreateDelegate<Func<{signature}>>();\n')
+    managed += """
+// Exercise the actual desktop adapter at both sides of the ground bias cap.
+// Use a zero screen coordinate to match the freshly reset GTE registers.
+var effects = assembly.GetType("Nfs4Port.NativeEffects", true);
+var pushVertex = runtime.GetType("RecompOne.Runtime.Pgxp.PgxpGte", true)
+    .GetMethod("PushVertex").CreateDelegate<Action<float, float, float, uint, int, float>>();
+foreach (float roadZ in new[] { 64f, 320f, 400f, 800f }) {
+    float z = roadZ * 16f;
+    pushVertex(0, 0, z, 0, 0, 1f / 16f);
+    var v = effects.GetMethod("CaptureSkidStart").Invoke(null, null);
+    float Field(string name) => (float)v.GetType().GetField(name).GetValue(v);
+    if (Field("Depth") != z || Field("WorldDepthScale") * z != roadZ ||
+        Field("WorldDepthBias") != GroundBias(roadZ) ||
+        !(bool)v.GetType().GetField("SurfaceDecal").GetValue(v))
+        throw new Exception($"Skid depth does not match the road at {roadZ}");
+}
+Console.WriteLine("Skid projection preserves texture depth and matches road depth and bias.");
+"""
     managed += LOOP
     native += LOOP
     for method, _, inputs in CASES:

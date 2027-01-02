@@ -327,7 +327,13 @@ internal static partial class NativeEffects
             Queue(memory, draw, (uint)depth);
     }
 
-    public static HleVertex CaptureSkidStart() => GroundVertex(14, 0, 0);
+    // Skid strips are projected at 16 times the road mesh precision.
+    // Convert depth to road units before applying the ground bias. Keep
+    // the original projection Z for perspective-correct texture coordinates.
+    private static HleVertex SkidVertex(int register, uint tint, ushort uv) =>
+        GroundVertex(register, tint, uv, PgxpGte.Data(register).WorldDepthScale);
+
+    public static HleVertex CaptureSkidStart() => SkidVertex(14, 0, 0);
 
     public static bool Skidmark(CpuContext cpu, IMemory memory, HleVertex a)
     {
@@ -352,9 +358,9 @@ internal static partial class NativeEffects
         NativeDrawBuilders.SetColor(ref a, start);
         a.U = memory.ReadU8(texture);
         a.V = memory.ReadU8(texture + 1);
-        var draw = new NativeDraw(a, GroundVertex(12, start, memory.ReadU16(texture + 4)),
-            GroundVertex(14, end, memory.ReadU16(texture + 8)),
-            GroundVertex(13, end, memory.ReadU16(texture + 12)), material, afterScene: true);
+        var draw = new NativeDraw(a, SkidVertex(12, start, memory.ReadU16(texture + 4)),
+            SkidVertex(14, end, memory.ReadU16(texture + 8)),
+            SkidVertex(13, end, memory.ReadU16(texture + 12)), material, afterScene: true);
         Queue(memory, draw, (uint)depth);
         return true;
     }
@@ -538,7 +544,7 @@ internal static partial class NativeEffects
         return vertex;
     }
 
-    private static HleVertex GroundVertex(int register, uint tint, ushort uv, float scale = 1f)
+    private static HleVertex GroundVertex(int register, uint tint, ushort uv, float scale)
     {
         var vertex = ProjectedVertex(register, tint, uv);
         vertex.WorldDepthScale = scale;

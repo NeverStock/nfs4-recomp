@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Restore tire marks on Windows, Linux and macOS by matching their depth to the road surface. PS Vita and Nintendo Switch already use the correct depth.
+
+See the [release notes](packaging/releases/v0.3.0.md) for installation and update instructions.
+
 ## 0.2.9
 
 - Reduce work for daylight track lighting and vehicle parts on desktop and handhelds. Reuse Metal render state and discard temporary depth data on Vita.
